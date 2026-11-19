@@ -1,0 +1,9 @@
+{
+  "publishIntervalMs": 10000,
+  "vehicles": [
+    { "id": "EB-101", "latitude": 10.8814, "longitude": 106.8016, "battery": 91, "batteryCapacityKwh": 0.90 },
+    { "id": "EB-102", "latitude": 10.8753, "longitude": 106.7994, "battery": 76, "batteryCapacityKwh": 0.75 },
+    { "id": "EB-103", "latitude": 10.8768, "longitude": 106.8031, "battery": 54, "batteryCapacityKwh": 0.55 },
+    { "id": "EB-104", "latitude": 10.8782, "longitude": 106.7958, "battery": 83, "batteryCapacityKwh": 0.80 }
+  ]
+}

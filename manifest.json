@@ -1,0 +1,18 @@
+{
+  "name": "Hubly — Smart E-Mobility Hub",
+  "short_name": "Hubly",
+  "description": "Quản lý và điều phối phương tiện điện trong khu đô thị ĐHQG-HCM.",
+  "lang": "vi",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f5f7f4",
+  "theme_color": "#f5f7f4",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
