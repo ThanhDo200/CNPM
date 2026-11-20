@@ -1,5 +1,5 @@
 import { pool } from "../db/pool.js";
-import { promoteReservationQueues } from "../services/business.service.js";
+import { promoteReservationQueues } from "./business.service.js";
 
 const VEHICLE_ID = /^EB-\d{3}$/;
 

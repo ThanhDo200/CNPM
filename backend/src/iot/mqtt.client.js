@@ -1,5 +1,5 @@
 import mqtt from "mqtt";
-import { acceptTelemetry } from "../controllers/telemetry.controller.js";
+import { acceptTelemetry } from "../services/telemetry.service.js";
 import {
   acceptChargingTelemetry,
   acceptOwnedVehicleTelemetry,
