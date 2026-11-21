@@ -36,6 +36,7 @@
   .trust-card p { grid-column: 1; margin: 8px 0 0; }
   .trust-card .text-button { grid-column: 2; grid-row: 3; }
   .operator-grid { grid-template-columns: 1fr; }
+  .sandbox-banner { flex-wrap: wrap; }
 }
 
 @media (max-width: 680px) {
@@ -117,8 +118,8 @@
   .trip-stats span { gap: 4px; font-size: 8px; }
   .trip-stats span .icon { width: 11px; height: 11px; }
   .trip-stats b { font-size: 10px; }
-  .trip-buttons { justify-content: stretch; }
-  .trip-buttons .button { flex: 1; padding: 0 7px; font-size: 9px; }
+  .trip-buttons { flex-direction: column; align-items: stretch; justify-content: stretch; }
+  .trip-buttons .button { width: 100%; flex: none; min-height: 40px; padding: 8px 12px; font-size: 12px; }
   .demo-hint { flex-wrap: wrap; line-height: 1.4; }
   .demo-hint .text-button { font-size: 8px; }
   .inline-alert { gap: 8px; }
@@ -137,7 +138,9 @@
   .wallet-amount-row input, .wallet-amount-row .form-control { width: 100% !important; flex: none; min-height: 44px; padding: 0 12px; font-size: 14px; border-radius: 9px !important; }
   .wallet-amount-row .button { width: 100%; min-height: 42px; font-size: 13px; border-radius: 9px !important; }
   .wallet-transaction { align-items: flex-start; flex-direction: column; gap: 10px; }
-  .wallet-transaction .button { width: 100%; }
+  .wallet-transaction > .button { width: 100%; }
+  .wallet-transaction-actions { width: 100%; display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+  .wallet-transaction-actions .button { width: 100%; }
   .contribution-option { grid-template-columns: 1fr auto; align-items: center; gap: 4px 10px; padding: 11px; }
   .contribution-option span { grid-column: 1; }
   .contribution-option b { grid-column: 2; grid-row: 1 / span 2; font-size: 13px; }
@@ -183,9 +186,12 @@
   .transfer-location h3 { font-size: 10px; }
   .transfer-footer { align-items: flex-start; flex-direction: column; }
   .transfer-footer .button { width: 100%; }
-  .table-head, .table-row { grid-template-columns: .7fr 1.5fr .5fr; gap: 7px; padding: 10px; }
-  .table-head span:nth-child(4), .table-row > .status-tag { display: none; }
-  .table-row { font-size: 8px; }
+  .table-card:not(.fleet-table-scroll) .table-head,
+  .table-card:not(.fleet-table-scroll) .table-row { grid-template-columns: .7fr 1.5fr .5fr; gap: 7px; padding: 10px; }
+  .table-card:not(.fleet-table-scroll) .table-head span:nth-child(4),
+  .table-card:not(.fleet-table-scroll) .table-row > .status-tag { display: none; }
+  .table-card:not(.fleet-table-scroll) .table-row { font-size: 8px; }
+  .sim-inspector-controls { grid-template-columns: 1fr; }
   .incident-summary { align-items: flex-start; gap: 8px; padding: 12px; }
   .incident-summary-icon { width: 29px; height: 29px; }
   .incident-summary > div b { font-size: 9px; }
@@ -211,6 +217,12 @@
   .sandbox-footnote { align-items: flex-start; line-height: 1.5; }
   .toast-region { right: 12px; bottom: calc(78px + env(safe-area-inset-bottom)); left: 12px; }
   .toast { min-width: 0; width: fit-content; }
+}
+
+@media (max-width: 375px) {
+  .topbar { padding: 0 10px; gap: 6px; }
+  .live-pill { padding: 4px 7px; font-size: 9px; }
+  .profile-button { padding: 0 10px; font-size: 11px; }
 }
 
 /* Smooth moving vehicle markers on Leaflet map */

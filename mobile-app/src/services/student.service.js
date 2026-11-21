@@ -7,6 +7,7 @@ import {
   fetchWalletTransactions,
   finishTrip,
   registerOwnedVehicle,
+  removeOwnedVehicle,
   requestOwnedVehicleCharging,
   pickupOwnedVehicle,
   requestCharging,
@@ -14,8 +15,9 @@ import {
   simulateLowBattery,
   startTrip,
   submitIncident,
+  syncOwnedVehicleLocation,
 } from "/shared/services/business.client.js";
-import { fetchHubs } from "/shared/services/location.service.js";
+import { fetchHubs, getDevicePosition } from "/shared/services/location.service.js";
 import { reservationDescription } from "/shared/ui/format.js";
 
 async function refreshStudent({ refresh, render }) {
@@ -40,6 +42,40 @@ export async function handleStudentAction(action, data, context) {
   const { render } = context;
   const { kind, hub, amount, filter, name, ownedVehicleId } = data;
   if (action === "reserve") {
+    const activeOwnedSession = (state.chargingSessions || []).find(
+      (s) => s.ownedVehicleId
+        && (["queued", "charging"].includes(s.status) || (s.status === "completed" && Boolean(s.pickupDeadlineAt))),
+    );
+    if (activeOwnedSession) {
+      showToast(
+        activeOwnedSession.status === "completed"
+          ? "Quota = 1: Xe cá nhân của bạn vừa sạc đầy và đang chờ xác nhận lấy xe tại mục Tài khoản."
+          : "Quota = 1: Bạn đang có phương tiện cá nhân sạc/chờ sạc tại Hub. Vui lòng hoàn tất và lấy xe trước khi đặt dịch vụ khác.",
+        "error",
+      );
+      return true;
+    }
+    if (kind === "parking" || kind === "charging") {
+      if (state.trip) {
+        showToast("Bạn đang trong chuyến đi xe dùng chung chưa kết thúc. Nếu xe pin yếu, hãy dùng nút đặt sạc ngay trong màn Chuyến đi.", "error");
+        return true;
+      }
+      if (state.reservation) {
+        showToast("Bạn đang có một lượt đặt chỗ còn hiệu lực.", "error");
+        return true;
+      }
+      const isBusy = (v) => ["queued", "charging"].includes(v.status)
+        || (v.chargingSession?.status === "completed" && Boolean(v.chargingSession?.pickupDeadlineAt))
+        || (kind === "charging" && Number(v.battery) >= 100);
+      const eligible = (state.ownedVehicles || []).find((v) => !isBusy(v));
+      state.pendingPersonalReserve = {
+        hubId: hub,
+        kind,
+        ownedVehicleId: eligible?.id || "",
+      };
+      render();
+      return true;
+    }
     const preferredDest = kind === "vehicle" && state.routeDestinationHubId && state.routeDestinationHubId !== hub
       ? state.routeDestinationHubId
       : undefined;
@@ -52,6 +88,42 @@ export async function handleStudentAction(action, data, context) {
     } else {
       showToast(`${reservationDescription(state.reservation, state)} đã được giữ chỗ.`);
     }
+  } else if (action === "select-reserve-vehicle") {
+    if (state.pendingPersonalReserve && ownedVehicleId) {
+      state.pendingPersonalReserve = {
+        ...state.pendingPersonalReserve,
+        ownedVehicleId,
+      };
+      render();
+    }
+  } else if (action === "close-reserve-modal") {
+    state.pendingPersonalReserve = null;
+    render();
+  } else if (action === "go-register-owned") {
+    state.pendingPersonalReserve = null;
+    if (context.setPage) context.setPage("wallet");
+    else {
+      state.studentPage = "wallet";
+      render();
+    }
+  } else if (action === "confirm-personal-reserve") {
+    const pending = state.pendingPersonalReserve;
+    if (!pending) return true;
+    const selectedId = document.querySelector('input[name="reserve-owned-vehicle"]:checked')?.value || pending.ownedVehicleId;
+    if (!selectedId) {
+      showToast("Vui lòng chọn phương tiện cá nhân bạn đang sử dụng.", "error");
+      return true;
+    }
+    const result = await reserveResource(pending.hubId, pending.kind, undefined, selectedId);
+    state.pendingPersonalReserve = null;
+    state.reservation = result.reservation;
+    await refreshStudent(context);
+    if (state.reservation?.status === "queued") {
+      const hubObj = state.hubs.find((h) => h.id === pending.hubId);
+      showToast(`Đã vào hàng đợi vị trí #${state.reservation.queuePosition || 1} tại ${hubObj?.name || "Hub"}.`);
+    } else {
+      showToast(`${reservationDescription(state.reservation, state)} đã được giữ chỗ.`);
+    }
   } else if (action === "cancel-reservation") {
     if (!state.reservation) return true;
     await cancelReservation(state.reservation.id);
@@ -59,9 +131,13 @@ export async function handleStudentAction(action, data, context) {
     showToast("Lượt đặt đã được hủy.");
   } else if (action === "complete-reservation") {
     if (!state.reservation) return true;
-    await completeReservation(state.reservation.id);
+    const result = await completeReservation(state.reservation.id);
     await refreshStudent(context);
-    showToast("Đã hoàn tất và giải phóng tài nguyên tại Hub.");
+    if (result?.startedCharging) {
+      showToast("Đã bắt đầu phiên sạc tại trụ! Bạn có thể theo dõi tiến độ % pin trong mục Tài khoản.");
+    } else {
+      showToast("Đã hoàn tất và giải phóng tài nguyên tại Hub.");
+    }
   } else if (action === "start-trip") {
     if (!state.reservation || state.reservation.kind !== "vehicle") return true;
     const selectedDest = document.getElementById("trip-destination-hub")?.value || state.reservation.destinationHubId;
@@ -108,13 +184,62 @@ export async function handleStudentAction(action, data, context) {
     render();
     showToast("Phương tiện IoT đã được đăng ký. Hãy sao chép token thiết bị.");
   } else if (action === "request-owned-charge") {
-    await requestOwnedVehicleCharging(ownedVehicleId);
-    await refreshStudent(context);
-    showToast("Đã đưa phương tiện vào hàng đợi sạc.");
+    showToast("Vui lòng chọn Trụ sạc trực tiếp tại trang Tổng quan hoặc Các Hub.", "info");
+    if (context.setPage) context.setPage("hubs");
   } else if (action === "pickup-owned-charge") {
     await pickupOwnedVehicle(ownedVehicleId);
     await refreshStudent(context);
     showToast("Đã xác nhận lấy xe cá nhân khỏi trụ sạc thành công.");
+  } else if (action === "remove-owned-vehicle") {
+    const label = data.vehicleName || "phương tiện này";
+    if (!window.confirm(`Bạn có chắc muốn gỡ "${label}" khỏi tài khoản không? Mã kết nối IoT của xe này sẽ ngừng hoạt động.`)) {
+      return true;
+    }
+    const result = await removeOwnedVehicle(ownedVehicleId);
+    if (state.deviceEnrollment?.deviceId && state.deviceEnrollment.deviceId === result?.deleted?.deviceId) {
+      state.deviceEnrollment = null;
+    }
+    await refreshStudent(context);
+    showToast(`Đã gỡ phương tiện "${result?.deleted?.name || label}" khỏi tài khoản.`);
+  } else if (action === "sync-owned-gps") {
+    let location;
+    try {
+      location = await getDevicePosition();
+    } catch {
+      location = { latitude: 10.8814, longitude: 106.8016 };
+    }
+    await syncOwnedVehicleLocation(ownedVehicleId, location);
+    await refreshStudent(context);
+    showToast(`Đã cập nhật GPS IoT (${location.latitude.toFixed(4)}, ${location.longitude.toFixed(4)}). Bạn có thể chọn Ô đỗ hoặc Trụ sạc tại trang Các Hub.`);
+  } else if (action === "test-owned-telemetry") {
+    const enrollment = state.deviceEnrollment;
+    if (!enrollment?.deviceId || !enrollment?.deviceToken) {
+      throw new Error("Không còn thông tin token thiết bị trên phiên hiện tại.");
+    }
+    let location = { latitude: 10.8814, longitude: 106.8016 };
+    try {
+      location = await getDevicePosition();
+    } catch {
+      // Dùng tọa độ Ga Metro ĐHQG khi trình duyệt chưa cấp quyền GPS
+    }
+    const response = await fetch(`/api/iot/vehicles/${encodeURIComponent(enrollment.deviceId)}/telemetry`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${enrollment.deviceToken}`,
+      },
+      body: JSON.stringify({
+        latitude: location.latitude,
+        longitude: location.longitude,
+        battery: 35,
+      }),
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      throw new Error(payload.error || `Gửi telemetry thất bại (${response.status}).`);
+    }
+    await refreshStudent(context);
+    showToast(`Thiết bị ${enrollment.deviceId} đã gửi GPS & pin 35% thành công (HTTP ${response.status})!`);
   } else if (action === "contribute") {
     const value = Number(amount);
     if (!Number.isSafeInteger(value) || value < 1000) {

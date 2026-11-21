@@ -8,9 +8,11 @@ import { login, logout, me, register } from "./controllers/auth.controller.js";
 import { listHubs, planRoadRoute, recommendRoute } from "./controllers/hubs.controller.js";
 import { deleteCurrentLocation, saveCurrentLocation } from "./controllers/location.controller.js";
 import {
+  deleteOwnedVehicleRequest,
   getOwnedVehicles,
   postOwnedVehicle,
   postOwnedVehicleCharging,
+  postOwnedVehicleLocation,
   postOwnedVehicleTelemetry,
   postPickupOwnedVehicle,
 } from "./controllers/charging.controller.js";
@@ -122,6 +124,8 @@ app.post("/api/trips/:id/demo-low-battery", requireAuth, simulateTripBattery);
 app.post("/api/trips/:id/charging-request", requireAuth, requestTripCharging);
 app.get("/api/users/me/vehicles", requireAuth, getOwnedVehicles);
 app.post("/api/users/me/vehicles", requireAuth, postOwnedVehicle);
+app.delete("/api/users/me/vehicles/:id", requireAuth, deleteOwnedVehicleRequest);
+app.post("/api/users/me/vehicles/:id/location", requireAuth, postOwnedVehicleLocation);
 app.post("/api/users/me/vehicles/:id/charging", requireAuth, postOwnedVehicleCharging);
 app.post("/api/users/me/vehicles/:id/pickup", requireAuth, postPickupOwnedVehicle);
 app.post("/api/iot/vehicles/:deviceId/telemetry", deviceTelemetryLimiter, postOwnedVehicleTelemetry);

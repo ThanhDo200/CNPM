@@ -31,6 +31,7 @@ export function saveState() {
       "roadRoute", "mapRouteStatus", "mapRouteError",
       "trust", "walletBalance", "walletTransactions", "reservation", "trip", "incidents",
       "ownedVehicles", "chargingSessions", "deviceEnrollment",
+      "pendingPersonalReserve",
       "dispatches", "dispatchStatus",
       "dispatchDraft",
       "walletSubmitting",

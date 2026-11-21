@@ -1154,11 +1154,17 @@ function stepSandboxEntities() {
       const chargeStep = Math.max(1, Math.round((0.8 * 0.85 / (entity.batteryCapacityKwh || 0.75)) * 2 * sandboxRuntime.speedMultiplier));
       entity.battery = Math.min(100, entity.battery + chargeStep);
       if (entity.battery >= 100) {
+        const wasRentedBike = entity.kind === "rental" && entity.phase === "riding_to_dest";
         entity.status = "arrived";
         entity.phase = "completed";
         const hub = sandboxRuntime.hubs.find((h) => h.id === entity.targetHubId);
         if (hub) {
           hub.chargers += 1;
+          if (wasRentedBike) {
+            hub.totalBikes += 1;
+            hub.bikes += 1;
+            promoteWaitingBikeQueue(hub);
+          }
           addSandboxLog(`${entity.accountName} (${entity.vehicleCode}) đã sạc đầy 100%, trụ sạc tại ${hub.name} tự ngắt và sẵn sàng tiếp nhận xe tiếp theo.`, "info");
           // Đôn xe tiếp theo từ hàng đợi sạc ưu tiên nếu có
           promoteSandboxChargingQueue(hub);
@@ -1235,8 +1241,8 @@ function stepSandboxEntities() {
   syncSandboxLayersAndDOM();
 }
 
-function redirectEntityToNearestHub(entity, mode) {
-  const newHub = chooseTargetHub({ lat: entity.lat, lng: entity.lng }, "auto", mode);
+function redirectEntityToNearestHub(entity, mode, explicitHub = null) {
+  const newHub = explicitHub || chooseTargetHub({ lat: entity.lat, lng: entity.lng }, "auto", mode);
   if (!newHub) return;
 
   if (entity.destinationSlotHeld && entity.targetHubId !== newHub.id) {
@@ -1410,7 +1416,7 @@ function handleEntityArrivalAtHub(entity) {
       .sort((a, b) => haversineMeters({ lat: entity.lat, lng: entity.lng }, { lat: a.latitude, lng: a.longitude })
         - haversineMeters({ lat: entity.lat, lng: entity.lng }, { lat: b.latitude, lng: b.longitude }))[0];
     if (altHub) {
-      redirectEntityToNearestHub(entity, "moving");
+      redirectEntityToNearestHub(entity, "moving", altHub);
       addSandboxLog(`${hub.name} đã kín chỗ! Tự động chuyển hướng xe cá nhân của ${entity.accountName} sang ${altHub.name}.`, "warning");
     } else {
       entity.status = "arrived";
@@ -2242,7 +2248,7 @@ function updateSandboxDOMPanels() {
           </div>
           <span class="status-tag ${st.cls}"><i></i>${st.text}</span>
         </div>
-        <div class="sim-inspector-controls" style="grid-template-columns: 1fr 1fr 1fr">
+        <div class="sim-inspector-controls">
           <label>Mức pin: <b id="sim-inspector-bat-val">${selected.battery}%</b>
             <input type="range" min="0" max="100" value="${selected.battery}" data-entity-id="${selected.id}" id="sim-inspector-battery" />
           </label>

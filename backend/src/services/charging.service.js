@@ -142,6 +142,42 @@ export async function requestOwnedVehicleCharging(userId, vehicleId) {
   let session;
   try {
     await client.query("BEGIN");
+    await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [userId]);
+    const activeTrip = await client.query(
+      "SELECT 1 FROM trips WHERE user_id = $1 AND ended_at IS NULL LIMIT 1",
+      [userId],
+    );
+    if (activeTrip.rowCount) {
+      const error = new Error("Bạn đang có chuyến đi chưa kết thúc (Quota = 1).");
+      error.status = 409;
+      throw error;
+    }
+    const activeReservation = await client.query(
+      "SELECT 1 FROM reservations WHERE user_id = $1 AND status IN ('held', 'queued') LIMIT 1",
+      [userId],
+    );
+    if (activeReservation.rowCount) {
+      const error = new Error("Bạn đang có một lượt đặt chỗ còn hiệu lực tại Hub (Quota = 1).");
+      error.status = 409;
+      throw error;
+    }
+    const activeOwnedCharge = await client.query(
+      `SELECT status FROM charging_sessions
+       WHERE user_id = $1
+         AND owned_vehicle_id IS NOT NULL
+         AND (status IN ('queued', 'charging') OR (status = 'completed' AND pickup_deadline_at IS NOT NULL))
+       LIMIT 1`,
+      [userId],
+    );
+    if (activeOwnedCharge.rowCount) {
+      const error = new Error(
+        activeOwnedCharge.rows[0].status === "completed"
+          ? "Bạn có phương tiện cá nhân vừa sạc đầy đang chờ xác nhận lấy xe (Quota = 1)."
+          : "Bạn đã có một phương tiện cá nhân đang sạc hoặc xếp hàng sạc tại Hub (Quota = 1).",
+      );
+      error.status = 409;
+      throw error;
+    }
     const vehicle = await client.query(
       `SELECT id, latitude, longitude, battery, battery_capacity_kwh, status
        FROM owned_vehicles WHERE id = $1 AND user_id = $2 FOR UPDATE`,
@@ -190,7 +226,10 @@ export async function requestOwnedVehicleCharging(userId, vehicleId) {
       [userId, hub.id, vehicleId, current.battery, current.battery_capacity_kwh],
     );
     session = result.rows[0];
-    await client.query("UPDATE owned_vehicles SET status = 'queued' WHERE id = $1", [vehicleId]);
+    await client.query(
+      "UPDATE owned_vehicles SET status = 'queued', hub_id = $2, updated_at = now() WHERE id = $1",
+      [vehicleId, hub.id],
+    );
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
@@ -312,7 +351,10 @@ async function scheduleHubCharging(hubId) {
       if (selected.vehicle_id) {
         await client.query("UPDATE vehicles SET status = 'charging' WHERE id = $1", [selected.vehicle_id]);
       } else {
-        await client.query("UPDATE owned_vehicles SET status = 'charging' WHERE id = $1", [selected.owned_vehicle_id]);
+        await client.query(
+          "UPDATE owned_vehicles SET status = 'charging', hub_id = $2, updated_at = now() WHERE id = $1",
+          [selected.owned_vehicle_id, hubId],
+        );
       }
       const session = await client.query(
         `SELECT cs.id, cs.vehicle_id, cs.owned_vehicle_id, cs.battery_current,
@@ -430,7 +472,7 @@ export async function acceptChargingTelemetry(sessionId, telemetry) {
          charger_efficiency = $4,
          status = CASE WHEN $5 THEN 'completed' ELSE 'charging' END,
          completed_at = CASE WHEN $5 THEN now() ELSE completed_at END,
-         pickup_deadline_at = CASE WHEN $5 THEN now() + interval '60 minutes' ELSE pickup_deadline_at END,
+         pickup_deadline_at = CASE WHEN $5 AND owned_vehicle_id IS NOT NULL THEN now() + interval '60 minutes' ELSE pickup_deadline_at END,
          notification_sent_at = CASE WHEN $5 THEN now() ELSE notification_sent_at END
        WHERE id = $1`,
       [sessionId, updatedBattery,
@@ -481,6 +523,20 @@ export async function acceptChargingTelemetry(sessionId, telemetry) {
   return true;
 }
 
+async function detectNearestHubId(latitude, longitude) {
+  const hubsResult = await pool.query("SELECT id, latitude, longitude FROM hubs");
+  const nearestHub = hubsResult.rows
+    .map((hub) => ({
+      id: hub.id,
+      distanceKm: haversineKm(
+        { latitude, longitude },
+        { latitude: Number(hub.latitude), longitude: Number(hub.longitude) },
+      ),
+    }))
+    .sort((a, b) => a.distanceKm - b.distanceKm)[0];
+  return nearestHub && nearestHub.distanceKm <= 0.35 ? nearestHub.id : null;
+}
+
 export async function acceptOwnedVehicleTelemetry(deviceId, telemetry) {
   if (typeof telemetry?.deviceToken !== "string" || telemetry.deviceToken.length < 20
     || !Number.isFinite(telemetry?.latitude) || telemetry.latitude < -90 || telemetry.latitude > 90
@@ -502,8 +558,14 @@ export async function acceptOwnedVehicleTelemetry(deviceId, telemetry) {
     error.status = 401;
     throw error;
   }
+  const detectedHubId = await detectNearestHubId(telemetry.latitude, telemetry.longitude);
+
   await pool.query(
     `UPDATE owned_vehicles SET latitude = $2, longitude = $3,
+       hub_id = CASE
+         WHEN status IN ('queued', 'charging') THEN COALESCE(hub_id, $5)
+         ELSE $5
+       END,
        battery = CASE WHEN status = 'charging' THEN GREATEST(battery, $4) ELSE $4 END,
        status = CASE
          WHEN status IN ('queued', 'charging', 'maintenance', 'offline') THEN status
@@ -512,9 +574,42 @@ export async function acceptOwnedVehicleTelemetry(deviceId, telemetry) {
        END,
        last_seen_at = now(), updated_at = now()
      WHERE id = $1`,
-    [result.rows[0].id, telemetry.latitude, telemetry.longitude, telemetry.battery],
+    [result.rows[0].id, telemetry.latitude, telemetry.longitude, telemetry.battery, detectedHubId],
   );
   return true;
+}
+
+export async function updateOwnedVehicleLocation(userId, vehicleId, { latitude, longitude, battery }) {
+  const existing = await pool.query(
+    "SELECT id, battery, status FROM owned_vehicles WHERE id = $1 AND user_id = $2",
+    [vehicleId, userId],
+  );
+  if (!existing.rowCount) {
+    const error = new Error("Không tìm thấy phương tiện cá nhân của bạn.");
+    error.status = 404;
+    throw error;
+  }
+  const nextBattery = Number.isInteger(battery) ? battery : existing.rows[0].battery;
+  const detectedHubId = await detectNearestHubId(latitude, longitude);
+  const updated = await pool.query(
+    `UPDATE owned_vehicles SET latitude = $2, longitude = $3,
+       hub_id = CASE
+         WHEN status IN ('queued', 'charging') THEN COALESCE(hub_id, $5)
+         ELSE $5
+       END,
+       battery = CASE WHEN status = 'charging' THEN GREATEST(battery, $4) ELSE $4 END,
+       status = CASE
+         WHEN status IN ('queued', 'charging', 'maintenance', 'offline') THEN status
+         WHEN $4 < 20 THEN 'low_battery'
+         ELSE 'ready'
+       END,
+       last_seen_at = now(), updated_at = now()
+     WHERE id = $1 AND user_id = $6
+     RETURNING id, device_id, name, hub_id, latitude, longitude,
+       battery, battery_capacity_kwh, status, last_seen_at`,
+    [vehicleId, latitude, longitude, nextBattery, detectedHubId, userId],
+  );
+  return mapOwnedVehicle(updated.rows[0]);
 }
 
 export async function listStudentChargingSessions(userId) {
@@ -616,11 +711,73 @@ export async function pickupOwnedVehicle(userId, vehicleId) {
         [session.rows[0].id],
       );
       await client.query(
-        "UPDATE owned_vehicles SET status = 'ready' WHERE id = $1",
+        "UPDATE owned_vehicles SET status = 'ready', updated_at = now() WHERE id = $1",
         [vehicleId],
       );
     }
     await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function deleteOwnedVehicle(userId, vehicleId) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const vehicle = await client.query(
+      `SELECT id, device_id, name, status
+       FROM owned_vehicles
+       WHERE id = $1 AND user_id = $2
+       FOR UPDATE`,
+      [vehicleId, userId],
+    );
+    if (!vehicle.rowCount) {
+      const error = new Error("Không tìm thấy phương tiện cá nhân của bạn.");
+      error.status = 404;
+      throw error;
+    }
+    const activeSession = await client.query(
+      `SELECT id, status, pickup_deadline_at
+       FROM charging_sessions
+       WHERE owned_vehicle_id = $1
+         AND (status = 'charging' OR (status = 'completed' AND pickup_deadline_at IS NOT NULL))
+       FOR UPDATE`,
+      [vehicleId],
+    );
+    if (activeSession.rowCount) {
+      const sess = activeSession.rows[0];
+      const error = new Error(
+        sess.status === "charging"
+          ? "Phương tiện đang cắm sạc tại trụ. Vui lòng chờ hoàn tất phiên sạc trước khi gỡ."
+          : "Phương tiện đã sạc đầy và đang chờ xác nhận lấy xe. Vui lòng bấm 'Xác nhận đã lấy xe' trước khi gỡ.",
+      );
+      error.status = 409;
+      throw error;
+    }
+    const activeReservation = await client.query(
+      `SELECT id, resource_kind FROM reservations
+       WHERE owned_vehicle_id = $1 AND status IN ('held', 'queued')
+       FOR UPDATE`,
+      [vehicleId],
+    );
+    if (activeReservation.rowCount) {
+      const kindLabel = activeReservation.rows[0].resource_kind === "charging" ? "trụ sạc" : "ô đỗ";
+      const error = new Error(`Phương tiện này đang có lượt đặt ${kindLabel} tại Hub. Vui lòng hủy hoặc hoàn tất lượt đặt trước khi gỡ.`);
+      error.status = 409;
+      throw error;
+    }
+    await client.query("DELETE FROM charging_sessions WHERE owned_vehicle_id = $1", [vehicleId]);
+    await client.query("DELETE FROM owned_vehicles WHERE id = $1 AND user_id = $2", [vehicleId, userId]);
+    await client.query("COMMIT");
+    return {
+      id: vehicle.rows[0].id,
+      deviceId: vehicle.rows[0].device_id,
+      name: vehicle.rows[0].name,
+    };
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

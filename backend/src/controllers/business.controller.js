@@ -27,6 +27,7 @@ const reservationSchema = z.object({
   hubId: z.string().min(1).max(40),
   kind: z.enum(["vehicle", "parking", "charging"]),
   destinationHubId: z.string().min(1).max(40).optional(),
+  ownedVehicleId: z.string().uuid().optional(),
 });
 const idSchema = z.string().uuid();
 const trustCreditSchema = z.object({
@@ -85,8 +86,7 @@ export async function cancelReservationRequest(req, res, next) {
 export async function completeReservationRequest(req, res, next) {
   if (!idSchema.safeParse(req.params.id).success) return res.status(400).json({ error: "Mã đặt chỗ không hợp lệ." });
   try {
-    await completeReservation(req.user.id, req.params.id);
-    res.status(204).end();
+    res.json(await completeReservation(req.user.id, req.params.id));
   } catch (error) {
     try { respondError(res, error); } catch (unhandled) { next(unhandled); }
   }

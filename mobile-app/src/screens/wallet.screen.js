@@ -16,10 +16,10 @@ export function renderWallet(state) {
 
 function renderOwnedVehicles(vehicles, sessions, enrollment) {
   const sessionCards = sessions.slice(0, 5).map((session) => {
-    const isWaitingPickup = session.status === "completed" && Boolean(session.pickupDeadlineAt);
-    const isPickedUp = session.status === "completed" && !session.pickupDeadlineAt;
+    const isWaitingPickup = Boolean(session.ownedVehicleId) && session.status === "completed" && Boolean(session.pickupDeadlineAt);
+    const isPickedUp = session.status === "completed" && !isWaitingPickup;
     const label = isWaitingPickup ? "Đã sạc đầy (Chờ nhận xe)"
-      : isPickedUp ? "Đã nhận xe (Hoàn tất)"
+      : isPickedUp ? (session.ownedVehicleId ? "Đã nhận xe (Hoàn tất)" : "Đã sạc đầy (Hoàn tất)")
       : session.status === "charging" ? "Đang sạc"
       : session.status === "waiting_trip" ? "Chờ kết thúc chuyến"
       : session.status === "queued" ? "Đang xếp hàng" : "Đã hủy";
@@ -34,27 +34,34 @@ function renderOwnedVehicles(vehicles, sessions, enrollment) {
     const isWaitingPickup = (vehicle.chargingSession?.status === "completed" || vehicle.status === "completed") && Boolean(vehicle.chargingSession?.pickupDeadlineAt);
     const active = ["queued", "charging"].includes(vehicle.status);
     const hasLocation = Number.isFinite(vehicle.latitude) && Number.isFinite(vehicle.longitude);
+    const showBattery = hasLocation || active || isWaitingPickup;
     const status = isWaitingPickup ? "Đã sạc đầy (Chờ nhận xe)"
       : vehicle.status === "charging" ? "Đang sạc"
       : vehicle.status === "queued" ? "Đang chờ trụ"
+      : !hasLocation ? "Chờ tín hiệu GPS"
       : vehicle.status === "low_battery" ? "Pin yếu" : "Sẵn sàng";
     const chargeProgress = vehicle.chargingSession?.status === "charging"
       ? ` · ${vehicle.chargingSession.battery}% / ${vehicle.chargingSession.targetBattery}%`
       : "";
+    const batteryLabel = showBattery ? ` · ${vehicle.battery}%` : "";
     const location = (active || isWaitingPickup) && vehicle.chargingSession?.hubName
-      ? `Đang tại ${vehicle.chargingSession.hubName}`
+      ? `Đang tại ${escapeHtml(vehicle.chargingSession.hubName)}`
       : hasLocation
-        ? `GPS ${vehicle.latitude.toFixed(5)}, ${vehicle.longitude.toFixed(5)}`
-        : vehicle.hubName ? `Hub ${vehicle.hubName}` : "Đang chờ thiết bị gửi GPS";
-    const btn = isWaitingPickup
-      ? `<button class="button button-primary btn btn-sm btn-success" data-action="pickup-owned-charge" data-owned-vehicle-id="${escapeHtml(vehicle.id)}">Xác nhận đã lấy xe</button>`
-      : `<button class="button button-outline" data-action="request-owned-charge" data-owned-vehicle-id="${escapeHtml(vehicle.id)}" ${active || vehicle.battery >= 100 || !hasLocation ? "disabled" : ""}>${active ? status : !hasLocation ? "Chờ GPS" : "Đăng ký sạc đầy"}</button>`;
-    return `<article class="wallet-transaction"><div><b>${escapeHtml(vehicle.name)} · ${vehicle.battery}%</b><small>${location} · Mã thiết bị ${escapeHtml(vehicle.deviceId)} · ${status}${chargeProgress}</small></div>${btn}</article>`;
+        ? `${vehicle.hubName ? `Hub ${escapeHtml(vehicle.hubName)} · ` : ""}GPS ${vehicle.latitude.toFixed(5)}, ${vehicle.longitude.toFixed(5)}`
+        : vehicle.hubName ? `Hub ${escapeHtml(vehicle.hubName)}` : "Đang chờ thiết bị gửi GPS";
+    const canRemove = vehicle.status !== "charging" && !isWaitingPickup;
+    const primaryBtn = isWaitingPickup
+      ? `<button type="button" class="button button-primary btn btn-sm btn-success" data-action="pickup-owned-charge" data-owned-vehicle-id="${escapeHtml(vehicle.id)}">Xác nhận đã lấy xe</button>`
+      : active
+        ? `<button type="button" class="button button-outline" disabled>${status}</button>`
+        : `<button type="button" class="button button-soft" data-action="sync-owned-gps" data-owned-vehicle-id="${escapeHtml(vehicle.id)}">${hasLocation ? "📍 Cập nhật GPS" : "📍 Lấy GPS thiết bị"}</button>`;
+    const removeBtn = `<button type="button" class="button button-outline button-danger-outline" data-action="remove-owned-vehicle" data-owned-vehicle-id="${escapeHtml(vehicle.id)}" data-vehicle-name="${escapeHtml(vehicle.name)}" ${canRemove ? "" : "disabled"} title="${canRemove ? "Gỡ phương tiện cá nhân khỏi tài khoản" : "Hoàn tất sạc và xác nhận lấy xe trước khi gỡ"}">Gỡ xe</button>`;
+    return `<article class="wallet-transaction"><div><b>${escapeHtml(vehicle.name)}${batteryLabel}</b><small>${location} · Mã thiết bị ${escapeHtml(vehicle.deviceId)} · ${status}${chargeProgress}</small></div><div class="wallet-transaction-actions">${primaryBtn}${removeBtn}</div></article>`;
   }).join("") : '<p class="wallet-note">Bạn chưa đăng ký phương tiện cá nhân nào.</p>';
-  const enrollmentCard = enrollment ? `<div class="wallet-note alert alert-info d-block"><b>Mã kết nối thiết bị (chỉ hiển thị một lần)</b><p class="mb-1">Sao chép thông tin cấu hình bên dưới vào thiết bị định vị trên xe của bạn.</p><pre class="mb-0 small" style="white-space:pre-wrap;word-break:break-all;overflow-x:auto">POST ${escapeHtml(`${window.location.origin}/api/iot/vehicles/${enrollment.deviceId}/telemetry`)}
+  const enrollmentCard = enrollment ? `<div class="wallet-note alert alert-info d-block"><b>Mã kết nối thiết bị (chỉ hiển thị một lần)</b><p class="mb-1">Sao chép thông tin cấu hình bên dưới vào thiết bị định vị trên xe của bạn, hoặc bấm nút bên dưới để gửi thử tín hiệu GPS &amp; pin IoT ngay.</p><pre class="mb-2 small" style="white-space:pre-wrap;word-break:break-all;overflow-x:auto">POST ${escapeHtml(`${window.location.origin}/api/iot/vehicles/${enrollment.deviceId}/telemetry`)}
 Authorization: Bearer ${escapeHtml(enrollment.deviceToken)}
-{"latitude":10.8814,"longitude":106.8016,"battery":50}</pre></div>` : "";
-  return `<section class="section-block contribution-section shadow-sm mt-0"><div class="section-heading"><div><p class="eyebrow">PHƯƠNG TIỆN CÁ NHÂN &amp; LỊCH SẠC</p><h2>Phương tiện của tôi</h2></div></div><form id="owned-vehicle-form" class="wallet-topup-form"><label for="owned-vehicle-name" class="form-label">Tên phương tiện cá nhân</label><div class="wallet-amount-row"><input id="owned-vehicle-name" class="form-control" name="name" type="text" minlength="2" maxlength="60" placeholder="Ví dụ: Xe máy điện cá nhân" required /><button class="button button-primary btn btn-success" type="submit">Đăng ký phương tiện</button></div></form><p class="wallet-note">Khi đăng ký sạc, hệ thống tự động chọn Hub gần nhất còn trụ trống và sắp xếp thứ tự ưu tiên theo dung lượng pin.</p>${enrollmentCard}<div class="wallet-transactions mt-2">${vehicleCards}</div>${sessionCards ? `<h3 class="h6 fw-bold mt-3 mb-2">Trạng thái phiên sạc</h3><div class="wallet-transactions">${sessionCards}</div>` : ""}</section>`;
+{"latitude":10.8814,"longitude":106.8016,"battery":35}</pre><button type="button" class="button button-primary btn btn-sm btn-success" data-action="test-owned-telemetry">⚡ Gửi tín hiệu IoT thử ngay (GPS + 35% pin)</button></div>` : "";
+  return `<section class="section-block contribution-section shadow-sm mt-0"><div class="section-heading"><div><p class="eyebrow">PHƯƠNG TIỆN CÁ NHÂN &amp; THIẾT BỊ IoT</p><h2>Phương tiện của tôi</h2></div></div><form id="owned-vehicle-form" class="wallet-topup-form"><label for="owned-vehicle-name" class="form-label">Tên phương tiện cá nhân</label><div class="wallet-amount-row"><input id="owned-vehicle-name" class="form-control" name="name" type="text" minlength="2" maxlength="60" placeholder="Ví dụ: Xe máy điện cá nhân" required /><button class="button button-primary btn btn-success" type="submit">Đăng ký phương tiện</button></div></form><p class="wallet-note">Đăng ký phương tiện cá nhân và cập nhật tín hiệu GPS IoT tại đây. Khi cần gửi xe hoặc cắm sạc, hãy chọn <b>Ô đỗ</b> hoặc <b>Trụ sạc</b> tại trang <b>Tổng quan</b> hoặc <b>Các Hub</b>.</p>${enrollmentCard}<div class="wallet-transactions mt-2">${vehicleCards}</div>${sessionCards ? `<h3 class="h6 fw-bold mt-3 mb-2">Trạng thái phiên sạc</h3><div class="wallet-transactions">${sessionCards}</div>` : ""}</section>`;
 }
 
 function escapeHtml(value) {

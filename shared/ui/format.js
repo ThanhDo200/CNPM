@@ -11,6 +11,12 @@ export function reservationDescription(reservation, state) {
     const destName = reservation.destinationHubName || destHub?.name || reservation.destinationHubId;
     return `${kind} tại ${hub ? hub.name : "Hub"} → Đích: ${destName}`;
   }
+  if (reservation.ownedVehicleName || reservation.ownedDeviceId) {
+    const label = reservation.ownedVehicleName
+      ? `${reservation.ownedVehicleName}${reservation.ownedDeviceId ? ` (${reservation.ownedDeviceId})` : ""}`
+      : reservation.ownedDeviceId;
+    return `${kind} tại ${hub ? hub.name : "Hub"} · ${label}`;
+  }
   return `${kind} tại ${hub ? hub.name : "Hub"}`;
 }
 

@@ -18,7 +18,7 @@ import { renderStudentHome } from "/mobile-app/src/screens/home.screen.js";
 import { renderHubs } from "/mobile-app/src/screens/hubs.screen.js";
 import { renderTrip } from "/mobile-app/src/screens/trip.screen.js";
 import { renderWallet } from "/mobile-app/src/screens/wallet.screen.js";
-import { renderOperatorOverview, movingVehicleRow, operatorVehicleRow } from "/admin-web/src/pages/overview.page.js";
+import { renderOperatorOverview, movingVehicleRow, operatorVehicleRow, activityIncidentRow } from "/admin-web/src/pages/overview.page.js";
 import { renderDispatch } from "/admin-web/src/pages/dispatch.page.js";
 import { renderIncidents } from "/admin-web/src/pages/incidents.page.js";
 import { renderSandbox } from "/admin-web/src/pages/sandbox.page.js";
@@ -154,9 +154,97 @@ function render() {
         ${renderPage()}
       </main>
       <nav class="bottom-nav" aria-label="Điều hướng chính">${nav.map(navItem).join("")}</nav>
-    </div>`;
+    </div>
+    ${state.role === "student" && state.pendingPersonalReserve ? renderPersonalReserveModal(state) : ""}`;
   startReservationCountdown();
   mountVisibleMap();
+}
+
+function renderPersonalReserveModal(state) {
+  const pending = state.pendingPersonalReserve;
+  if (!pending) return "";
+  const hub = (state.hubs || []).find((h) => h.id === pending.hubId);
+  const isCharging = pending.kind === "charging";
+  const kindLabel = isCharging ? "Trụ sạc cho xe cá nhân" : "Ô đỗ cho xe cá nhân";
+  const slotsLeft = isCharging ? (hub?.chargers ?? 0) : (hub?.parking ?? 0);
+  const vehicles = state.ownedVehicles || [];
+  const isVehicleUnavailable = (v) => {
+    const waitingPickup = v.chargingSession?.status === "completed" && Boolean(v.chargingSession?.pickupDeadlineAt);
+    if (["queued", "charging"].includes(v.status) || waitingPickup) return true;
+    if (isCharging && Number(v.battery) >= 100) return true;
+    return false;
+  };
+  const firstAvailable = vehicles.find((v) => !isVehicleUnavailable(v));
+  const selectedId = (pending.ownedVehicleId && vehicles.some((v) => v.id === pending.ownedVehicleId && !isVehicleUnavailable(v)))
+    ? pending.ownedVehicleId
+    : (firstAvailable?.id || "");
+  const hasSelectable = Boolean(firstAvailable);
+
+  const vehicleListHtml = vehicles.length
+    ? `<div class="reserve-vehicle-list" role="radiogroup" aria-label="Chọn phương tiện cá nhân">
+        ${vehicles.map((v) => {
+          const waitingPickup = v.chargingSession?.status === "completed" && Boolean(v.chargingSession?.pickupDeadlineAt);
+          const isChargingNow = ["queued", "charging"].includes(v.status);
+          const isFullBattery = isCharging && Number(v.battery) >= 100;
+          const busy = isChargingNow || waitingPickup || isFullBattery;
+          const checked = !busy && v.id === selectedId;
+          const hasLoc = Number.isFinite(v.latitude) && Number.isFinite(v.longitude);
+          const meta = isChargingNow
+            ? `Đang ${v.status === "charging" ? "cắm sạc" : "xếp hàng sạc"}${v.chargingSession?.hubName ? ` tại ${escapeHtml(v.chargingSession.hubName)}` : ""} · Không thể đặt thêm chỗ`
+            : waitingPickup
+              ? "Vừa sạc đầy · Cần bấm 'Xác nhận đã lấy xe' tại mục Tài khoản trước"
+              : isFullBattery
+                ? "Pin đã đầy 100% · Không cần cắm sạc"
+                : hasLoc
+                  ? `Pin ${v.battery}% · ${v.hubName ? `Hub ${escapeHtml(v.hubName)}` : `GPS ${v.latitude.toFixed(4)}, ${v.longitude.toFixed(4)}`}`
+                  : "Chưa nhận GPS từ thiết bị";
+          return `
+            <label class="reserve-vehicle-option ${checked ? "selected" : ""} ${busy ? "disabled" : ""}">
+              <input type="radio" name="reserve-owned-vehicle" value="${escapeHtml(v.id)}" ${checked ? "checked" : ""} ${busy ? "disabled" : ""} />
+              <div class="reserve-vehicle-meta">
+                <b>${escapeHtml(v.name)}</b>
+                <code class="reserve-device-code">${escapeHtml(v.deviceId)}</code>
+                <small>${meta}</small>
+              </div>
+            </label>
+          `;
+        }).join("")}
+      </div>`
+    : `<div class="reserve-empty-box">
+        <p class="mb-2">Bạn chưa đăng ký phương tiện cá nhân nào trong tài khoản.</p>
+        <p class="mb-3 small text-muted">Chỉ phương tiện cá nhân đã khai báo tên xe và mã thiết bị (<code>HV-...</code>) mới được xác nhận giữ ô đỗ / trụ sạc tại Hub.</p>
+        <button type="button" class="button button-primary btn btn-success w-100" data-action="go-register-owned">Đi tới trang Tài khoản đăng ký phương tiện ${icon("arrow")}</button>
+      </div>`;
+
+  return `
+    <div class="reserve-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="reserve-modal-title">
+      <div class="reserve-modal-card shadow-lg">
+        <div class="reserve-modal-header">
+          <div>
+            <p class="eyebrow mb-1">XÁC NHẬN PHƯƠNG TIỆN CÁ NHÂN</p>
+            <h2 id="reserve-modal-title">${kindLabel}</h2>
+          </div>
+          <button type="button" class="reserve-modal-close" data-action="close-reserve-modal" aria-label="Đóng">×</button>
+        </div>
+        <div class="reserve-modal-hub-box">
+          <span>${icon("pin")} <b>${escapeHtml(hub?.name || pending.hubId)}</b></span>
+          <small>${slotsLeft > 0 ? `Còn ${slotsLeft} ${isCharging ? "trụ sạc" : "ô đỗ"} trống` : `Hết ${isCharging ? "trụ sạc" : "ô đỗ"} · Sẽ vào hàng đợi tự động`}</small>
+        </div>
+        <p class="reserve-modal-lead">Chọn đúng phương tiện cá nhân bạn đang di chuyển để hệ thống ghi nhận <strong>tên xe</strong> và <strong>mã thiết bị</strong> vào lượt đặt tại Hub:</p>
+        ${vehicleListHtml}
+        ${vehicles.length ? `
+          <div class="reserve-modal-actions">
+            <button type="button" class="button button-outline" data-action="close-reserve-modal">Hủy</button>
+            <button type="button" class="button button-primary btn btn-success" data-action="confirm-personal-reserve" ${hasSelectable ? "" : "disabled"}>Xác nhận đặt ${isCharging ? "trụ sạc" : "ô đỗ"} ${icon("arrow")}</button>
+          </div>
+        ` : `
+          <div class="reserve-modal-actions">
+            <button type="button" class="button button-outline w-100" data-action="close-reserve-modal">Đóng</button>
+          </div>
+        `}
+      </div>
+    </div>
+  `;
 }
 
 function startReservationCountdown() {
@@ -215,6 +303,7 @@ async function handleAction(button) {
       state.locationError = "";
       state.roadRoute = null;
       state.deviceEnrollment = null;
+      state.pendingPersonalReserve = null;
       state.mapRouteStatus = "idle";
       state.mapRouteError = "";
       lowBatteryNotifiedTripId = undefined;
@@ -335,8 +424,10 @@ async function handleAction(button) {
     // Role is strictly bound to account type: Admin stays operator, student stays student.
     return;
   } else if (action === "reset") {
-    await Promise.all([refreshHubs(), refreshStudentData()]);
-    if (state.user.role === "operator") await refreshOperatorData();
+    const tasks = [refreshHubs()];
+    if (state.user.role === "student") tasks.push(refreshStudentData());
+    if (state.user.role === "operator") tasks.push(refreshOperatorData());
+    await Promise.all(tasks);
     showToast("Dữ liệu đã được tải lại từ máy chủ.");
   } else {
     const data = { ...button.dataset };
@@ -412,7 +503,7 @@ app.addEventListener("submit", async (event) => {
     state.deviceEnrollment = null;
     render();
     await refreshHubs();
-    await refreshStudentData();
+    if (state.user.role === "student") await refreshStudentData();
     if (state.user.role === "operator") await refreshOperatorData();
     window.clearInterval(hubRefreshTimer);
     hubRefreshTimer = window.setInterval(() => refreshHubs(), 30_000);
@@ -431,7 +522,7 @@ async function refreshHubs() {
     const hubsChanged = JSON.stringify(freshHubs) !== JSON.stringify(state.hubs);
     state.hubs = freshHubs;
     const isTyping = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
-    if (hubsChanged && state.user && activePage() !== "sandbox" && !isTyping) {
+    if (hubsChanged && state.user && activePage() !== "sandbox" && !isTyping && !state.pendingPersonalReserve) {
       render();
     }
   } catch (error) {
@@ -460,28 +551,33 @@ async function refreshChargingStatus() {
   if (!state.user || state.role !== "student") return;
   const previous = new Map((state.chargingSessions || []).map((session) => [session.id, session.status]));
   const previousReservationStatus = state.reservation?.status;
-  const previousReservationId = state.reservation?.id;
-  const previousTripId = state.trip?.id;
-  const previousTripBattery = state.trip?.battery;
-  const previousTripStatus = state.trip?.vehicleStatus;
+  const previousSnapshot = JSON.stringify({
+    trust: state.trust,
+    reservation: state.reservation,
+    trip: state.trip,
+    ownedVehicles: state.ownedVehicles || [],
+    chargingSessions: state.chargingSessions || [],
+  });
 
   const student = await fetchStudentState();
 
-  const reservationChanged = (previousReservationStatus !== student.reservation?.status)
-    || (previousReservationId !== student.reservation?.id);
-  const tripChanged = (previousTripId !== student.trip?.id)
-    || (previousTripBattery !== student.trip?.battery)
-    || (previousTripStatus !== student.trip?.vehicleStatus);
-  const sessionsChanged = ((state.chargingSessions || []).length !== (student.chargingSessions || []).length)
-    || (student.chargingSessions || []).some((s) => previous.get(s.id) !== s.status);
-
+  state.trust = student.trust;
+  state.walletBalance = student.walletBalance;
   state.reservation = student.reservation;
   state.trip = student.trip;
   state.ownedVehicles = student.ownedVehicles || [];
   state.chargingSessions = student.chargingSessions || [];
 
+  const nextSnapshot = JSON.stringify({
+    trust: state.trust,
+    reservation: state.reservation,
+    trip: state.trip,
+    ownedVehicles: state.ownedVehicles,
+    chargingSessions: state.chargingSessions,
+  });
+
   const isTyping = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
-  if ((reservationChanged || tripChanged || sessionsChanged) && !isTyping) {
+  if (previousSnapshot !== nextSnapshot && !isTyping && !state.pendingPersonalReserve) {
     render();
   }
   if (state.trip && state.trip.battery < 20 && lowBatteryNotifiedTripId !== state.trip.id) {
@@ -503,7 +599,9 @@ async function refreshChargingStatus() {
     (session) => session.status === "completed" && previous.get(session.id) !== "completed",
   );
   if (completed) {
-    showToast(`${completed.vehicleName || completed.vehicleId} đã sạc đạt ${completed.targetBattery}%! Vui lòng dời xe tại ${completed.hubName} trong vòng 60 phút.`);
+    showToast(completed.ownedVehicleId
+      ? `${completed.vehicleName || completed.vehicleId} đã sạc đạt ${completed.targetBattery}%! Vui lòng dời xe tại ${completed.hubName} trong vòng 60 phút.`
+      : `${completed.vehicleName || completed.vehicleId} đã sạc đạt ${completed.targetBattery}% tại ${completed.hubName}!`);
   }
 }
 
@@ -521,6 +619,7 @@ async function refreshOperatorData(fullRender = true) {
   if (!state.user || state.user.role !== "operator") return;
   const previousLatest = state.dispatches?.[0];
   const previousDispatchSig = `${previousLatest?.id || ""}:${previousLatest?.status || ""}:${state.dispatches?.length || 0}`;
+  const previousIncidentSig = (state.incidents || []).map((i) => `${i.id}:${i.status}`).join("|");
   const [incidentResult, dispatchResult, vehicleResult] = await Promise.all([
     fetch("/api/operator/incidents", { credentials: "same-origin", cache: "no-store" }).then(readApiResponse),
     fetch("/api/operator/dispatches", { credentials: "same-origin", cache: "no-store" }).then(readApiResponse),
@@ -531,7 +630,9 @@ async function refreshOperatorData(fullRender = true) {
   state.vehicles = vehicleResult.vehicles || [];
   const latest = state.dispatches[0];
   const nextDispatchSig = `${latest?.id || ""}:${latest?.status || ""}:${state.dispatches?.length || 0}`;
+  const nextIncidentSig = (state.incidents || []).map((i) => `${i.id}:${i.status}`).join("|");
   const dispatchChanged = previousDispatchSig !== nextDispatchSig;
+  const incidentsChanged = previousIncidentSig !== nextIncidentSig;
   state.dispatchStatus = latest?.status === "approved" ? "Đang điều phối"
     : latest?.status === "completed" ? "Hoàn thành"
       : "Đề xuất mới";
@@ -545,9 +646,19 @@ async function refreshOperatorData(fullRender = true) {
   if (activePage() === "overview") {
     updateRoadMapVehicles(state.vehicles);
     updateOperatorLiveTables(state);
+    if (incidentsChanged) {
+      const activityEl = document.getElementById("overview-activity-list");
+      if (activityEl) {
+        activityEl.innerHTML = state.incidents.length
+          ? state.incidents.slice(0, 3).map(activityIncidentRow).join("")
+          : '<div class="empty-inline">Chưa có sự cố mới.</div>';
+      }
+    }
     if (fullRender) render();
   } else if (activePage() === "dispatch") {
     if (fullRender || dispatchChanged) render();
+  } else if (activePage() === "incidents") {
+    if (fullRender || incidentsChanged) render();
   } else if (activePage() !== "sandbox") {
     if (fullRender) render();
   }
@@ -601,8 +712,8 @@ function updateOperatorLiveTables(state) {
   if (movingContainer) {
     if (movingVehicles.length > 0) {
       movingContainer.innerHTML = `
-        <div class="table-card">
-          <div class="table-head" style="grid-template-columns: 100px 140px 1fr 100px 160px;">
+        <div class="table-card fleet-table-scroll" style="overflow-x: auto;">
+          <div class="table-head" style="grid-template-columns: 100px 140px 1fr 100px 160px; min-width: 680px;">
             <span>MÃ XE</span><span>TRẠNG THÁI</span><span>HÀNH TRÌNH / ĐÍCH ĐẾN</span><span>MỨC PIN</span><span>TỌA ĐỘ GPS (LIVE)</span>
           </div>
           ${movingVehicles.map(movingVehicleRow).join("")}
@@ -633,7 +744,7 @@ function startOperatorStatusPolling() {
   window.clearInterval(operatorRefreshTimer);
   if (!state.user || state.role !== "operator") return;
   operatorRefreshTimer = window.setInterval(() => {
-    if (state.user?.role === "operator" && (activePage() === "overview" || activePage() === "dispatch")) {
+    if (state.user?.role === "operator" && ["overview", "dispatch", "incidents"].includes(activePage())) {
       const isTyping = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
       if (!isTyping) refreshOperatorData(false).catch(() => {});
     }
@@ -683,6 +794,17 @@ app.addEventListener("input", (event) => {
 });
 
 app.addEventListener("change", (event) => {
+  if (event.target.name === "reserve-owned-vehicle" && state.pendingPersonalReserve) {
+    state.pendingPersonalReserve = {
+      ...state.pendingPersonalReserve,
+      ownedVehicleId: event.target.value,
+    };
+    document.querySelectorAll(".reserve-vehicle-option").forEach((opt) => {
+      const input = opt.querySelector('input[name="reserve-owned-vehicle"]');
+      opt.classList.toggle("selected", Boolean(input?.checked));
+    });
+    return;
+  }
   if (event.target.id === "sim-inspector-battery") {
     updateSandboxEntity(event.target.dataset.entityId, { battery: Number(event.target.value) });
     return;

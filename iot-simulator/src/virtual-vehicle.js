@@ -125,6 +125,9 @@ client.on("message", (topic, message) => {
         vehicleId: command.vehicleId ?? null,
         deviceId: command.deviceId ?? null,
         battery: command.battery,
+        batteryExact: command.battery,
+        lastPublishedBattery: command.battery,
+        lastPublishedAt: Date.now(),
         targetBattery: command.targetBattery,
         batteryCapacityKwh: command.batteryCapacityKwh,
         chargerPowerKw: command.chargerPowerKw ?? randomBetween(0.5, 1),
@@ -309,15 +312,23 @@ const interval = setInterval(() => {
     );
   }
 
-  // Quản lý các phiên sạc pin mô phỏng
+  // Quản lý các phiên sạc pin mô phỏng (tích lũy chính xác phần thập phân để không bị mất tiến độ ở chu kỳ 2 giây)
   for (const [sessionId, session] of chargingSessions) {
     const elapsedHours = Math.max(0, now - session.lastUpdatedAt) / 3_600_000;
     const chargePercent = session.chargerPowerKw * session.chargerEfficiency
       * elapsedHours / session.batteryCapacityKwh * 100;
-    session.battery = Math.min(session.targetBattery, Math.floor(session.battery + chargePercent));
+    session.batteryExact = Math.min(session.targetBattery, session.batteryExact + chargePercent);
+    session.battery = Math.min(session.targetBattery, Math.floor(session.batteryExact));
     session.lastUpdatedAt = now;
     const completed = session.battery >= session.targetBattery;
-    publishChargeTelemetry(session, completed ? "completed" : "charging");
+    const shouldPublish = completed
+      || session.battery !== session.lastPublishedBattery
+      || (now - session.lastPublishedAt) >= 30_000;
+    if (shouldPublish) {
+      session.lastPublishedBattery = session.battery;
+      session.lastPublishedAt = now;
+      publishChargeTelemetry(session, completed ? "completed" : "charging");
+    }
     if (completed) {
       if (session.vehicleKind === "fleet") {
         const vehicle = vehicles.find((item) => item.id === session.vehicleId);

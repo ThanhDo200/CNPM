@@ -51,8 +51,8 @@ export function renderOperatorOverview(state) {
       </div>
       <div id="live-moving-table-container">
         ${movingVehicles.length > 0 ? `
-          <div class="table-card">
-            <div class="table-head" style="grid-template-columns: 100px 140px 1fr 100px 160px;">
+          <div class="table-card fleet-table-scroll" style="overflow-x: auto;">
+            <div class="table-head" style="grid-template-columns: 100px 140px 1fr 100px 160px; min-width: 680px;">
               <span>MÃ XE</span>
               <span>TRẠNG THÁI</span>
               <span>HÀNH TRÌNH / ĐÍCH ĐẾN</span>
@@ -89,14 +89,8 @@ export function renderOperatorOverview(state) {
           <div><p class="eyebrow">HOẠT ĐỘNG MỚI</p><h2>Trung tâm sự kiện</h2></div>
           <button class="text-button" data-action="go" data-page="incidents">Xem tất cả</button>
         </div>
-        <div class="activity-list">
-          ${state.incidents.slice(0, 3).map((incident) => `
-            <div class="activity-row">
-              <span class="activity-marker ${incident.severity}">${icon("alert")}</span>
-              <div><b>${escapeHtml(incident.title)}</b><span>${escapeHtml(incident.location)}</span></div>
-              <small>${escapeHtml(incident.time)}</small>
-            </div>
-          `).join("")}
+        <div class="activity-list" id="overview-activity-list">
+          ${state.incidents.slice(0, 3).map(activityIncidentRow).join("")}
           ${!state.incidents.length ? '<div class="empty-inline">Chưa có sự cố mới.</div>' : ""}
         </div>
       </div>
@@ -131,8 +125,8 @@ export function renderOperatorOverview(state) {
           <span class="status-tag status-red" id="fleet-count-low"><i></i> Pin &lt; 20%: ${uniqueVehicles.filter((v) => v.battery < 20).length}</span>
         </div>
       </div>
-      <div class="table-card" style="max-height: 480px; overflow-y: auto;">
-        <div class="table-head" style="grid-template-columns: 90px 180px 130px 110px 160px 100px; position: sticky; top: 0; background: var(--card-bg, #ffffff); z-index: 2;">
+      <div class="table-card fleet-table-scroll" style="max-height: 480px; overflow: auto;">
+        <div class="table-head" style="grid-template-columns: 90px 180px 130px 110px 160px 100px; min-width: 770px; position: sticky; top: 0; background: var(--card-bg, #ffffff); z-index: 2;">
           <span>MÃ XE</span>
           <span>VỊ TRÍ / HUB</span>
           <span>TRẠNG THÁI</span>
@@ -149,6 +143,14 @@ export function renderOperatorOverview(state) {
     </section>`;
 }
 
+export function activityIncidentRow(incident) {
+  return `<div class="activity-row">
+    <span class="activity-marker ${escapeHtml(incident.severity)}">${icon("alert")}</span>
+    <div><b>${escapeHtml(incident.title)}</b><span>${escapeHtml(incident.location)}</span></div>
+    <small>${escapeHtml(incident.time)}</small>
+  </div>`;
+}
+
 export function operatorHubRow(hub) {
   const percentage = hubCapacity(hub);
   const status = statusForHub(hub);
@@ -158,7 +160,7 @@ export function operatorHubRow(hub) {
 export function movingVehicleRow(v) {
   const dest = v.destinationHubName ? `Đến ${v.destinationHubName}` : "Đang đến Hub đích";
   const batteryColor = v.battery > 50 ? "#10b981" : "#f59e0b";
-  return `<div class="table-row" style="grid-template-columns: 100px 140px 1fr 100px 160px; font-size: 13px; background: rgba(245, 158, 11, 0.05);">
+  return `<div class="table-row" style="grid-template-columns: 100px 140px 1fr 100px 160px; min-width: 680px; font-size: 13px; background: rgba(245, 158, 11, 0.05);">
     <b style="color:#d97706;">🚴 ${escapeHtml(v.id)}</b>
     <span class="status-tag status-amber"><i></i>${v.status === "in_transit" ? "Đang điều chuyển" : "Đang chạy"}</span>
     <span><b>${escapeHtml(v.hubName || "Hub nguồn")}</b> &rarr; <b style="color:#2563eb;">${escapeHtml(dest)}</b></span>
@@ -176,6 +178,9 @@ export function operatorVehicleRow(v) {
   } else if (v.status === "in_use") {
     statusClass = "status-blue";
     statusText = "Đang sử dụng";
+  } else if (v.status === "reserved") {
+    statusClass = "status-blue";
+    statusText = "Đã giữ chỗ";
   } else if (v.status === "low_battery") {
     statusClass = "status-red";
     statusText = "Pin yếu";
@@ -185,6 +190,9 @@ export function operatorVehicleRow(v) {
   } else if (v.status === "maintenance") {
     statusClass = "status-red";
     statusText = "Bảo trì";
+  } else if (v.status === "offline") {
+    statusClass = "status-red";
+    statusText = "Mất kết nối";
   }
 
   const batteryColor = v.battery > 50 ? "#10b981" : v.battery >= 20 ? "#f59e0b" : "#ef4444";
@@ -192,7 +200,7 @@ export function operatorVehicleRow(v) {
     ? `🚚 Đang đến ${v.destinationHubName || "Hub đích"}`
     : (v.hubName || "Tại trạm");
 
-  return `<div class="table-row" style="grid-template-columns: 90px 180px 130px 110px 160px 100px; font-size: 13px;">
+  return `<div class="table-row" style="grid-template-columns: 90px 180px 130px 110px 160px 100px; min-width: 770px; font-size: 13px;">
     <b>${escapeHtml(v.id)}</b>
     <span>${escapeHtml(locationText)}</span>
     <span class="status-tag ${statusClass}"><i></i>${statusText}</span>

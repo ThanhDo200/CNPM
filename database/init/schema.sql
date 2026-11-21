@@ -105,6 +105,7 @@ CREATE TABLE IF NOT EXISTS reservations (
   user_id uuid NOT NULL REFERENCES users(id),
   hub_id text NOT NULL REFERENCES hubs(id),
   vehicle_id text REFERENCES vehicles(id),
+  owned_vehicle_id uuid REFERENCES owned_vehicles(id) ON DELETE SET NULL,
   destination_hub_id text REFERENCES hubs(id),
   destination_parking_held boolean NOT NULL DEFAULT false,
   resource_kind text NOT NULL CHECK (resource_kind IN ('vehicle', 'parking', 'charging')),
@@ -116,6 +117,7 @@ CREATE TABLE IF NOT EXISTS reservations (
 );
 
 ALTER TABLE reservations
+  ADD COLUMN IF NOT EXISTS owned_vehicle_id uuid REFERENCES owned_vehicles(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS destination_hub_id text REFERENCES hubs(id),
   ADD COLUMN IF NOT EXISTS destination_parking_held boolean NOT NULL DEFAULT false;
 ALTER TABLE reservations DROP CONSTRAINT IF EXISTS reservations_status_check;
@@ -189,6 +191,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS charging_sessions_active_fleet_vehicle_idx
   ON charging_sessions(vehicle_id) WHERE vehicle_id IS NOT NULL AND status IN ('waiting_trip', 'queued', 'charging');
 CREATE UNIQUE INDEX IF NOT EXISTS charging_sessions_active_owned_vehicle_idx
   ON charging_sessions(owned_vehicle_id) WHERE owned_vehicle_id IS NOT NULL AND status IN ('waiting_trip', 'queued', 'charging');
+CREATE UNIQUE INDEX IF NOT EXISTS charging_sessions_one_active_owned_per_user_idx
+  ON charging_sessions(user_id) WHERE owned_vehicle_id IS NOT NULL AND status IN ('queued', 'charging');
 CREATE INDEX IF NOT EXISTS charging_sessions_queue_idx
   ON charging_sessions(hub_id, requested_at) WHERE status = 'queued';
 CREATE INDEX IF NOT EXISTS charging_sessions_owner_idx

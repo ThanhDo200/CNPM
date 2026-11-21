@@ -11,6 +11,19 @@ export function registerOwnedVehicle(name) {
   });
 }
 
+export function removeOwnedVehicle(id) {
+  return apiRequest(`/users/me/vehicles/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export function syncOwnedVehicleLocation(id, location) {
+  return apiRequest(`/users/me/vehicles/${encodeURIComponent(id)}/location`, {
+    method: "POST",
+    body: location,
+  });
+}
+
 export function requestOwnedVehicleCharging(id) {
   return apiRequest(`/users/me/vehicles/${encodeURIComponent(id)}/charging`, {
     method: "POST",
@@ -23,8 +36,10 @@ export function pickupOwnedVehicle(id) {
   });
 }
 
-export async function reserveResource(hubId, kind, destinationHubId) {
-  const body = destinationHubId ? { hubId, kind, destinationHubId } : { hubId, kind };
+export async function reserveResource(hubId, kind, destinationHubId, ownedVehicleId) {
+  const body = { hubId, kind };
+  if (destinationHubId) body.destinationHubId = destinationHubId;
+  if (ownedVehicleId) body.ownedVehicleId = ownedVehicleId;
   return apiRequest("/reservations", { method: "POST", body });
 }
 

@@ -87,8 +87,26 @@ async function releaseReservation(client, reservation) {
     }
   } else if (reservation.resource_kind === "parking") {
     await client.query("UPDATE hubs SET free_parking = free_parking + 1 WHERE id = $1", [reservation.hub_id]);
+    if (reservation.owned_vehicle_id) {
+      await client.query(
+        `UPDATE owned_vehicles
+         SET hub_id = CASE WHEN last_seen_at IS NULL THEN NULL ELSE hub_id END,
+             updated_at = now()
+         WHERE id = $1 AND status NOT IN ('queued', 'charging')`,
+        [reservation.owned_vehicle_id],
+      );
+    }
   } else if (reservation.resource_kind === "charging") {
     await client.query("UPDATE hubs SET free_chargers = free_chargers + 1 WHERE id = $1", [reservation.hub_id]);
+    if (reservation.owned_vehicle_id) {
+      await client.query(
+        `UPDATE owned_vehicles
+         SET hub_id = CASE WHEN last_seen_at IS NULL THEN NULL ELSE hub_id END,
+             updated_at = now()
+         WHERE id = $1 AND status NOT IN ('queued', 'charging')`,
+        [reservation.owned_vehicle_id],
+      );
+    }
   }
 }
 
@@ -180,7 +198,7 @@ async function promoteReservationQueue(hubId, kind) {
         return;
       }
       const waiting = await client.query(
-        `SELECT id, user_id, destination_hub_id FROM reservations
+        `SELECT id, user_id, destination_hub_id, owned_vehicle_id FROM reservations
          WHERE hub_id = $1 AND resource_kind = $2 AND status = 'queued'
            AND expires_at > now()
          ORDER BY created_at, id
@@ -203,7 +221,6 @@ async function promoteReservationQueue(hubId, kind) {
           [hubId],
         );
         if (!vehicle.rowCount) {
-          3
           await client.query("COMMIT");
           return;
         }
@@ -224,6 +241,12 @@ async function promoteReservationQueue(hubId, kind) {
           return;
         }
         await client.query(`UPDATE hubs SET ${column} = ${column} - 1 WHERE id = $1`, [hubId]);
+        if (waiting.rows[0].owned_vehicle_id) {
+          await client.query(
+            "UPDATE owned_vehicles SET hub_id = $2, updated_at = now() WHERE id = $1",
+            [waiting.rows[0].owned_vehicle_id, hubId],
+          );
+        }
       }
 
       const holdMinutes = await reservationHoldMinutes(client, waiting.rows[0].user_id, hub.rows[0]);
@@ -260,7 +283,7 @@ export async function expireReservations() {
   try {
     await client.query("BEGIN");
     const expired = await client.query(
-      `SELECT id, user_id, hub_id, vehicle_id, resource_kind, status,
+      `SELECT id, user_id, hub_id, vehicle_id, owned_vehicle_id, resource_kind, status,
          destination_hub_id, destination_parking_held
        FROM reservations
        WHERE status IN ('held', 'queued') AND expires_at <= now()
@@ -289,7 +312,7 @@ export async function expireReservations() {
 
 async function expireUserReservation(client, userId) {
   const current = await client.query(
-    `SELECT id, user_id, hub_id, vehicle_id, resource_kind, status,
+    `SELECT id, user_id, hub_id, vehicle_id, owned_vehicle_id, resource_kind, status,
        destination_hub_id, destination_parking_held
      FROM reservations
      WHERE user_id = $1 AND status IN ('held', 'queued') AND expires_at <= now()
@@ -316,10 +339,12 @@ export async function getStudentState(userId) {
     pool.query("SELECT trust_score, wallet_balance FROM users WHERE id = $1", [userId]),
     pool.query(
       `SELECT r.id, r.reservation_code, r.resource_kind, r.hub_id, r.vehicle_id,
+         r.owned_vehicle_id, ov.name AS owned_vehicle_name, ov.device_id AS owned_device_id,
          r.destination_hub_id, dest_hub.name AS destination_hub_name,
          r.created_at, r.expires_at, r.status
        FROM reservations r
        LEFT JOIN hubs dest_hub ON dest_hub.id = r.destination_hub_id
+       LEFT JOIN owned_vehicles ov ON ov.id = r.owned_vehicle_id
        WHERE r.user_id = $1 AND r.status IN ('held', 'queued')`,
       [userId],
     ),
@@ -400,6 +425,9 @@ export async function getStudentState(userId) {
       kind: currentReservation.resource_kind,
       hubId: currentReservation.hub_id,
       vehicleId: currentReservation.vehicle_id,
+      ownedVehicleId: currentReservation.owned_vehicle_id || null,
+      ownedVehicleName: currentReservation.owned_vehicle_name || null,
+      ownedDeviceId: currentReservation.owned_device_id || null,
       destinationHubId: currentReservation.destination_hub_id,
       destinationHubName: currentReservation.destination_hub_name,
       code: currentReservation.reservation_code,
@@ -431,9 +459,10 @@ export async function getStudentState(userId) {
   };
 }
 
-export async function createReservation(userId, { hubId, kind, destinationHubId }) {
+export async function createReservation(userId, { hubId, kind, destinationHubId, ownedVehicleId }) {
   const client = await pool.connect();
   let reservation;
+  let ownedVehicleInfo = null;
   try {
     await client.query("BEGIN");
     await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [userId]);
@@ -459,9 +488,68 @@ export async function createReservation(userId, { hubId, kind, destinationHubId 
       [userId],
     );
     if (existing.rowCount) {
-      const error = new Error("Bạn đang có một lượt đặt chỗ còn hiệu lực.");
+      const error = new Error("Bạn đang có một lượt đặt chỗ còn hiệu lực (Quota = 1).");
       error.status = 409;
       throw error;
+    }
+    const activeOwnedCharge = await client.query(
+      `SELECT status FROM charging_sessions
+       WHERE user_id = $1
+         AND owned_vehicle_id IS NOT NULL
+         AND (status IN ('queued', 'charging') OR (status = 'completed' AND pickup_deadline_at IS NOT NULL))
+       LIMIT 1`,
+      [userId],
+    );
+    if (activeOwnedCharge.rowCount) {
+      const msg = activeOwnedCharge.rows[0].status === "completed"
+        ? "Bạn có phương tiện cá nhân vừa sạc đầy đang chờ xác nhận lấy xe (Quota = 1). Vui lòng bấm 'Xác nhận đã lấy xe' tại mục Tài khoản trước khi đặt dịch vụ mới."
+        : "Bạn đang có phương tiện cá nhân đang sạc hoặc xếp hàng sạc tại Hub (Quota = 1). Vui lòng hoàn tất và lấy xe trước khi đặt dịch vụ mới.";
+      const error = new Error(msg);
+      error.status = 409;
+      throw error;
+    }
+
+    if (kind === "parking" || kind === "charging") {
+      if (!ownedVehicleId) {
+        const error = new Error("Vui lòng chọn phương tiện cá nhân bạn đang sử dụng trước khi đặt ô đỗ hoặc trụ sạc.");
+        error.status = 400;
+        throw error;
+      }
+      const ownedRes = await client.query(
+        `SELECT id, name, device_id, battery, status
+         FROM owned_vehicles
+         WHERE id = $1 AND user_id = $2
+         FOR UPDATE`,
+        [ownedVehicleId, userId],
+      );
+      if (!ownedRes.rowCount) {
+        const error = new Error("Không tìm thấy phương tiện cá nhân đã chọn trong tài khoản của bạn.");
+        error.status = 404;
+        throw error;
+      }
+      const ownedVehicle = ownedRes.rows[0];
+      if (["queued", "charging"].includes(ownedVehicle.status)) {
+        const error = new Error("Phương tiện cá nhân này đang cắm sạc hoặc xếp hàng sạc tại Hub, không thể đặt thêm ô đỗ hoặc trụ sạc.");
+        error.status = 409;
+        throw error;
+      }
+      const waitingPickup = await client.query(
+        `SELECT 1 FROM charging_sessions
+         WHERE owned_vehicle_id = $1 AND status = 'completed' AND pickup_deadline_at IS NOT NULL
+         LIMIT 1`,
+        [ownedVehicle.id],
+      );
+      if (waitingPickup.rowCount) {
+        const error = new Error("Phương tiện cá nhân này vừa sạc đầy và đang chờ xác nhận lấy xe. Vui lòng xác nhận lấy xe tại mục Tài khoản trước.");
+        error.status = 409;
+        throw error;
+      }
+      if (kind === "charging" && Number(ownedVehicle.battery) >= 100) {
+        const error = new Error("Phương tiện cá nhân này đã đầy pin (100%).");
+        error.status = 409;
+        throw error;
+      }
+      ownedVehicleInfo = ownedVehicle;
     }
 
     const hubs = await client.query(
@@ -527,20 +615,27 @@ export async function createReservation(userId, { hubId, kind, destinationHubId 
       } else {
         const column = kind === "parking" ? "free_parking" : "free_chargers";
         await client.query(`UPDATE hubs SET ${column} = ${column} - 1 WHERE id = $1`, [hubId]);
+        if (ownedVehicleInfo) {
+          await client.query(
+            "UPDATE owned_vehicles SET hub_id = $2, updated_at = now() WHERE id = $1",
+            [ownedVehicleInfo.id, hubId],
+          );
+        }
       }
       expiresAfterMinutes = await reservationHoldMinutes(client, userId, hubs.rows[0]);
     }
     const inserted = await client.query(
       `INSERT INTO reservations
-         (user_id, hub_id, vehicle_id, destination_hub_id, destination_parking_held,
+         (user_id, hub_id, vehicle_id, owned_vehicle_id, destination_hub_id, destination_parking_held,
           resource_kind, reservation_code, status, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + ($9 * interval '1 minute'))
-       RETURNING id, reservation_code, resource_kind, hub_id, vehicle_id,
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now() + ($10 * interval '1 minute'))
+       RETURNING id, reservation_code, resource_kind, hub_id, vehicle_id, owned_vehicle_id,
          destination_hub_id, created_at, expires_at, status`,
       [
         userId,
         hubId,
         vehicleId,
+        ownedVehicleInfo?.id || null,
         resolvedDestinationHubId,
         destinationParkingHeld,
         kind,
@@ -560,7 +655,7 @@ export async function createReservation(userId, { hubId, kind, destinationHubId 
   if (reservation.status === "queued") {
     await promoteReservationQueue(hubId, kind);
     const updated = await pool.query(
-      `SELECT id, reservation_code, resource_kind, hub_id, vehicle_id,
+      `SELECT id, reservation_code, resource_kind, hub_id, vehicle_id, owned_vehicle_id,
          destination_hub_id, created_at, expires_at, status
        FROM reservations WHERE id = $1`,
       [reservation.id],
@@ -588,6 +683,9 @@ export async function createReservation(userId, { hubId, kind, destinationHubId 
     createdAt: new Date(reservation.created_at).getTime(),
     expiresAt: new Date(reservation.expires_at).getTime(),
     vehicleId: reservation.vehicle_id,
+    ownedVehicleId: reservation.owned_vehicle_id || null,
+    ownedVehicleName: ownedVehicleInfo?.name || null,
+    ownedDeviceId: ownedVehicleInfo?.device_id || null,
   };
 }
 
@@ -597,7 +695,7 @@ export async function cancelReservation(userId, reservationId) {
   try {
     await client.query("BEGIN");
     const result = await client.query(
-      `SELECT id, hub_id, vehicle_id, resource_kind, status,
+      `SELECT id, hub_id, vehicle_id, owned_vehicle_id, resource_kind, status,
          destination_hub_id, destination_parking_held
        FROM reservations
        WHERE id = $1 AND user_id = $2 AND status IN ('held', 'queued') FOR UPDATE`,
@@ -625,6 +723,7 @@ export async function startTrip(userId, reservationId, destinationHubId) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [userId]);
     const reservation = await client.query(
       `SELECT id, hub_id, vehicle_id, resource_kind, destination_hub_id, destination_parking_held
        FROM reservations
@@ -756,7 +855,11 @@ export async function completeTrip(userId, tripId) {
     await client.query("UPDATE trips SET ended_at = now() WHERE id = $1", [tripId]);
     await client.query(
       `UPDATE vehicles SET hub_id = $2, latitude = $3, longitude = $4,
-       status = CASE WHEN battery < 20 THEN 'low_battery' ELSE 'ready' END,
+       status = CASE
+         WHEN status = 'maintenance' THEN 'maintenance'
+         WHEN battery < 20 THEN 'low_battery'
+         ELSE 'ready'
+       END,
        last_used_at = now(),
        updated_at = now() WHERE id = $1`,
       [activeTrip.vehicle_id, activeTrip.destination_hub_id, activeTrip.latitude, activeTrip.longitude],
@@ -847,10 +950,12 @@ export async function monitorActiveTrips() {
 export async function completeReservation(userId, reservationId) {
   const client = await pool.connect();
   let reservation;
+  let chargingCommand = null;
   try {
     await client.query("BEGIN");
+    await client.query("SELECT id FROM users WHERE id = $1 FOR UPDATE", [userId]);
     const result = await client.query(
-      `SELECT id, hub_id, vehicle_id, resource_kind, destination_hub_id, destination_parking_held
+      `SELECT id, hub_id, vehicle_id, owned_vehicle_id, resource_kind, destination_hub_id, destination_parking_held
        FROM reservations
        WHERE id = $1 AND user_id = $2 AND status = 'held' AND expires_at > now()
        FOR UPDATE`,
@@ -862,8 +967,51 @@ export async function completeReservation(userId, reservationId) {
       throw error;
     }
     reservation = result.rows[0];
-    await releaseReservation(client, reservation);
-    await client.query("UPDATE reservations SET status = 'completed' WHERE id = $1", [reservationId]);
+    if (reservation.resource_kind === "charging" && reservation.owned_vehicle_id) {
+      const owned = await client.query(
+        `SELECT id, device_id, battery, battery_capacity_kwh, status
+         FROM owned_vehicles WHERE id = $1 AND user_id = $2 FOR UPDATE`,
+        [reservation.owned_vehicle_id, userId],
+      );
+      if (!owned.rowCount) {
+        const error = new Error("Không tìm thấy phương tiện cá nhân đã xác nhận cho lượt đặt này.");
+        error.status = 404;
+        throw error;
+      }
+      const ov = owned.rows[0];
+      if (["queued", "charging"].includes(ov.status) || Number(ov.battery) >= 100) {
+        await releaseReservation(client, reservation);
+        await client.query("UPDATE reservations SET status = 'completed' WHERE id = $1", [reservationId]);
+      } else {
+        const inserted = await client.query(
+          `INSERT INTO charging_sessions
+             (user_id, hub_id, owned_vehicle_id, status, deadline_at, started_at,
+              battery_start, battery_current, target_battery, battery_capacity_kwh)
+           VALUES ($1, $2, $3, 'charging', now() + interval '4 hours', now(), $4, $4, 100, $5)
+           RETURNING id, battery_current, battery_capacity_kwh, target_battery, started_at`,
+          [userId, reservation.hub_id, ov.id, ov.battery, ov.battery_capacity_kwh],
+        );
+        await client.query(
+          "UPDATE owned_vehicles SET status = 'charging', hub_id = $2, updated_at = now() WHERE id = $1",
+          [ov.id, reservation.hub_id],
+        );
+        await client.query("UPDATE reservations SET status = 'completed' WHERE id = $1", [reservationId]);
+        const s = inserted.rows[0];
+        chargingCommand = {
+          sessionId: s.id,
+          vehicleKind: "owned",
+          vehicleId: null,
+          deviceId: ov.device_id,
+          battery: s.battery_current,
+          batteryCapacityKwh: Number(s.battery_capacity_kwh),
+          targetBattery: s.target_battery,
+          startedAt: new Date(s.started_at).getTime(),
+        };
+      }
+    } else {
+      await releaseReservation(client, reservation);
+      await client.query("UPDATE reservations SET status = 'completed' WHERE id = $1", [reservationId]);
+    }
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
@@ -871,7 +1019,20 @@ export async function completeReservation(userId, reservationId) {
   } finally {
     client.release();
   }
+  if (chargingCommand) {
+    try {
+      await publishMqtt(
+        `hubly/charging/command/start/${chargingCommand.sessionId}`,
+        chargingCommand,
+        { retain: true },
+      );
+    } catch (error) {
+      process.stderr.write(`Unable to send owned charging command ${chargingCommand.sessionId}: ${error.message}\n`);
+    }
+    return { startedCharging: true, sessionId: chargingCommand.sessionId };
+  }
   await promoteReservationQueue(reservation.hub_id, reservation.resource_kind);
+  return { startedCharging: false };
 }
 
 export function calculateTrustCredit(amountVnd, currentTrust) {
@@ -1110,19 +1271,35 @@ export async function updateIncidentStatus(operatorId, incidentId, status) {
     const row = result.rows[0];
     if (databaseStatus === "resolved") {
       if (row.vehicle_id) {
-        await client.query(
-          `UPDATE vehicles
-           SET status = CASE WHEN battery < 20 THEN 'low_battery' ELSE 'ready' END,
-               updated_at = now()
-           WHERE id = $1 AND status = 'maintenance'`,
-          [row.vehicle_id],
-        );
         // Đóng các chuyến đi đang treo và giải phóng giữ chỗ nếu có
-        await client.query(
+        const closedTrips = await client.query(
           `UPDATE trips SET ended_at = now(), destination_parking_held = false
-           WHERE vehicle_id = $1 AND ended_at IS NULL`,
+           WHERE vehicle_id = $1 AND ended_at IS NULL
+           RETURNING destination_hub_id`,
           [row.vehicle_id],
         );
+        const targetHubId = row.hub_id || closedTrips.rows[0]?.destination_hub_id || null;
+        if (targetHubId && closedTrips.rowCount > 0) {
+          await client.query(
+            `UPDATE vehicles v
+             SET hub_id = h.id,
+                 latitude = h.latitude,
+                 longitude = h.longitude,
+                 status = CASE WHEN v.battery < 20 THEN 'low_battery' ELSE 'ready' END,
+                 updated_at = now()
+             FROM hubs h
+             WHERE v.id = $1 AND h.id = $2 AND v.status = 'maintenance'`,
+            [row.vehicle_id, targetHubId],
+          );
+        } else {
+          await client.query(
+            `UPDATE vehicles
+             SET status = CASE WHEN battery < 20 THEN 'low_battery' ELSE 'ready' END,
+                 updated_at = now()
+             WHERE id = $1 AND status = 'maintenance'`,
+            [row.vehicle_id],
+          );
+        }
       }
     }
     await client.query("COMMIT");

@@ -16,6 +16,8 @@
 .button-primary:hover { background: #105a42; }
 .button-outline { border-color: #dfe8df; background: white; color: #365447; }
 .button-outline:hover { border-color: #bfd2c3; background: #f8fbf8; }
+.button-danger-outline { border-color: #fecaca; background: #fff5f5; color: #b91c1c; }
+.button-danger-outline:hover:not(:disabled) { border-color: #f87171; background: #fee2e2; color: #991b1b; }
 .button-soft { background: #edf4ee; color: #41644e; }
 .button:disabled { cursor: default; opacity: .7; transform: none; }
 .button-wide { width: 100%; }
@@ -69,6 +71,7 @@
 .status-tag { display: inline-flex; align-items: center; gap: 5px; padding: 5px 7px; border-radius: 20px; font-size: 8px; font-weight: 680; white-space: nowrap; }
 .status-tag i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .status-green { background: #e9f4ed; color: #37774f; }
+.status-lime { background: #ecfccb; color: #3f6212; }
 .status-amber { background: var(--amber-soft); color: #99680f; }
 .status-red { background: var(--red-soft); color: #ae4c43; }
 .status-blue { background: #eaf0fb; color: #4c6da8; }
@@ -207,7 +210,8 @@
 .wallet-preview b { color: var(--green); }
 .wallet-transactions { display: grid; gap: 8px; }
 .wallet-transaction { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 13px; border: 1px solid #edf0ed; border-radius: 10px; background: #fcfdfb; }
-.wallet-transaction > div { display: grid; gap: 4px; min-width: 0; max-width: 100%; }
+.wallet-transaction > div:first-child { display: grid; gap: 4px; min-width: 0; max-width: 100%; }
+.wallet-transaction-actions { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
 .wallet-transaction b { overflow: hidden; color: #4a5750; font-size: 12px; text-overflow: ellipsis; }
 .wallet-transaction small { color: #88938b; font-size: 10px; overflow-wrap: anywhere; word-break: break-word; }
 .wallet-transaction strong { flex: 0 0 auto; color: var(--green); font-size: 10px; }
@@ -238,6 +242,35 @@
 .auth-switch { display: flex; justify-content: center; gap: 6px; margin: 18px 0; color: #77837b; font-size: 10px; }
 .auth-privacy { padding-top: 14px; border-top: 1px solid #edf0ed; text-align: center; }
 .auth-loading { display: grid; min-height: 100vh; place-items: center; color: var(--muted); }
+
+/* Personal Vehicle Confirmation Modal before Parking / Charging Reservation */
+.reserve-modal-backdrop { position: fixed; inset: 0; z-index: 1060; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15, 23, 42, .52); backdrop-filter: blur(3px); }
+.reserve-modal-card { width: min(100%, 480px); max-height: calc(100vh - 32px); overflow-y: auto; padding: 22px; border: 1px solid #e2ebe4; border-radius: 16px; background: #ffffff; color: var(--ink); }
+.reserve-modal-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.reserve-modal-header h2 { margin: 0; font-size: 18px; font-weight: 700; color: var(--green-deep); }
+.reserve-modal-close { width: 32px; height: 32px; flex: 0 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; background: #f8fafc; color: #475569; font-size: 20px; line-height: 1; cursor: pointer; }
+.reserve-modal-close:hover { background: #e2e8f0; }
+.reserve-modal-hub-box { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 11px 13px; margin-bottom: 12px; border: 1px solid #dfece0; border-radius: 10px; background: #f0f7ef; color: var(--green-deep); font-size: 12px; }
+.reserve-modal-hub-box span { display: inline-flex; align-items: center; gap: 6px; }
+.reserve-modal-hub-box .icon { width: 15px; height: 15px; }
+.reserve-modal-hub-box small { color: #546e61; font-size: 11px; font-weight: 600; }
+.reserve-modal-lead { margin: 0 0 12px; color: #5b6961; font-size: 12px; line-height: 1.5; }
+.reserve-vehicle-list { display: grid; gap: 8px; margin-bottom: 16px; }
+.reserve-vehicle-option { display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border: 1.5px solid #e2e8f0; border-radius: 10px; background: #fbfcfa; cursor: pointer; transition: border-color .15s, background .15s; }
+.reserve-vehicle-option:hover:not(.disabled) { border-color: #9ec8b2; background: #f4faf6; }
+.reserve-vehicle-option.selected { border-color: var(--green); background: #eef7f1; }
+.reserve-vehicle-option.disabled { opacity: .55; cursor: not-allowed; }
+.reserve-vehicle-option input[type="radio"] { margin-top: 3px; accent-color: var(--green); flex: 0 0 auto; }
+.reserve-vehicle-meta { display: grid; gap: 3px; min-width: 0; }
+.reserve-vehicle-meta b { font-size: 13px; color: var(--ink); }
+.reserve-device-code { display: inline-block; width: fit-content; max-width: 100%; padding: 2px 6px; border-radius: 5px; background: #e8f0ec; color: #124a39; font-size: 10px; font-weight: 650; overflow-wrap: anywhere; word-break: break-all; }
+.reserve-vehicle-meta small { color: #64748b; font-size: 11px; }
+.reserve-empty-box { padding: 14px; margin-bottom: 14px; border: 1px dashed #cbd5e1; border-radius: 10px; background: #f8fafc; font-size: 12px; }
+.reserve-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.reserve-owned-pill { display: grid; gap: 4px; width: 100%; margin: 0 0 14px; padding: 10px 14px; border: 1px solid #d7e8dc; border-radius: 10px; background: #f3faf5; text-align: left; }
+.reserve-owned-pill span { color: #64748b; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; }
+.reserve-owned-pill b { color: var(--green-deep); font-size: 13px; }
+.reserve-owned-pill code { font-size: 11px; color: #1e293b; overflow-wrap: anywhere; word-break: break-all; }
 
 @media (max-width: 680px) {
   .location-card { grid-template-columns: 1fr; align-items: stretch; padding: 15px; }

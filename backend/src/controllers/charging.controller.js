@@ -1,14 +1,21 @@
 import { z } from "zod";
 import {
+  deleteOwnedVehicle,
   listOwnedVehicles,
   registerOwnedVehicle,
   requestOwnedVehicleCharging,
   acceptOwnedVehicleTelemetry,
   pickupOwnedVehicle,
+  updateOwnedVehicleLocation,
 } from "../services/charging.service.js";
 
 const vehicleSchema = z.object({
   name: z.string().trim().min(2).max(60),
+});
+const vehicleLocationSchema = z.object({
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+  battery: z.number().int().min(0).max(100).optional(),
 });
 const idSchema = z.string().uuid();
 
@@ -71,6 +78,36 @@ export async function postPickupOwnedVehicle(req, res, next) {
   try {
     await pickupOwnedVehicle(req.user.id, req.params.id);
     res.json({ success: true, message: "Đã xác nhận lấy xe cá nhân khỏi trụ sạc." });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+}
+
+export async function deleteOwnedVehicleRequest(req, res, next) {
+  if (!idSchema.safeParse(req.params.id).success) {
+    return res.status(400).json({ error: "Mã phương tiện không hợp lệ." });
+  }
+  try {
+    const deleted = await deleteOwnedVehicle(req.user.id, req.params.id);
+    res.json({ deleted });
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+}
+
+export async function postOwnedVehicleLocation(req, res, next) {
+  if (!idSchema.safeParse(req.params.id).success) {
+    return res.status(400).json({ error: "Mã phương tiện không hợp lệ." });
+  }
+  const parsed = vehicleLocationSchema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: "Tọa độ GPS hoặc mức pin không hợp lệ." });
+  }
+  try {
+    const vehicle = await updateOwnedVehicleLocation(req.user.id, req.params.id, parsed.data);
+    res.json({ vehicle });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
     next(error);
