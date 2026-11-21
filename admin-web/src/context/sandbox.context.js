@@ -79,6 +79,8 @@ export const sandboxRuntime = {
   speedMultiplier: 1,
   tickCount: 0,
   entitySeq: 1,
+  dispatchSeq: 1,
+  dispatchVehicleSeq: 1,
   selectedScenarioId: null,
   selectedEntityId: null,
   drawMode: true,
@@ -100,6 +102,7 @@ export const sandboxRuntime = {
   },
   hubs: [],
   entities: [],
+  activeDispatches: [],
   spawnZones: [],
   logs: [],
   imbalanceDetected: false,
@@ -120,6 +123,10 @@ export const sandboxRuntime = {
   },
 };
 
+const SANDBOX_TICK_MS = 420;
+const DISPATCH_DRAIN_PERCENT_PER_KM = 8.0; // Tham chiếu trực tiếp theo iot-simulator/config.json
+const DISPATCH_CONVOY_STAGGER_MS = 2200; // Giãn nhịp xuất phát giữa các xe trong cùng đoàn điều chuyển
+
 let sandboxLeafletPromise;
 let roadGraphPromise;
 let sandboxMap;
@@ -127,10 +134,12 @@ let sandboxMapElement;
 let hubLayerGroup;
 let zoneLayerGroup;
 let entityLayerGroup;
+let dispatchLayerGroup;
 let routeLayerGroup;
 let dragPreviewCircle;
 let dragStartLatLng;
 let simulationInterval;
+const activeDispatchMarkers = new Map();
 
 function loadLeaflet() {
   if (window.L) return Promise.resolve(window.L);
@@ -427,6 +436,39 @@ function haversineMeters(a, b) {
   const s = Math.sin(dLat / 2) ** 2
     + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
   return 2 * R * Math.atan2(Math.sqrt(Math.min(1, s)), Math.sqrt(Math.max(0, 1 - s)));
+}
+
+// Tham chiếu theo iot-simulator/src/virtual-vehicle.js: dựng các đoạn đường và nội suy chính xác theo tuyến OpenStreetMap
+function buildDispatchPolylineSegments(waypoints) {
+  let totalDistanceKm = 0;
+  const segments = [];
+  for (let i = 0; i < waypoints.length - 1; i += 1) {
+    const from = waypoints[i];
+    const to = waypoints[i + 1];
+    const len = haversineMeters({ lat: from.latitude, lng: from.longitude }, { lat: to.latitude, lng: to.longitude }) / 1000;
+    totalDistanceKm += len;
+    segments.push({ from, to, len, cum: totalDistanceKm });
+  }
+  if (totalDistanceKm <= 0) totalDistanceKm = 0.001;
+  return { segments, totalDistanceKm };
+}
+
+function interpolateAlongPolyline(segments, totalDistanceKm, progress) {
+  if (!segments.length) return null;
+  if (progress <= 0) return { ...segments[0].from };
+  if (progress >= 1) return { ...segments[segments.length - 1].to };
+  const targetDist = progress * totalDistanceKm;
+  for (const seg of segments) {
+    if (targetDist <= seg.cum || seg === segments[segments.length - 1]) {
+      const segStartDist = seg.cum - seg.len;
+      const segProgress = seg.len > 0 ? Math.min(1, Math.max(0, (targetDist - segStartDist) / seg.len)) : 1;
+      return {
+        latitude: seg.from.latitude + (seg.to.latitude - seg.from.latitude) * segProgress,
+        longitude: seg.from.longitude + (seg.to.longitude - seg.from.longitude) * segProgress,
+      };
+    }
+  }
+  return { ...segments[segments.length - 1].to };
 }
 
 function randomIntBetween(min, max) {
@@ -744,10 +786,15 @@ export async function resetSandboxToCleanState(liveHubs) {
   sandboxRuntime.running = false;
   sandboxRuntime.tickCount = 0;
   sandboxRuntime.entitySeq = 1;
+  sandboxRuntime.dispatchSeq = 1;
+  sandboxRuntime.dispatchVehicleSeq = 1;
   sandboxRuntime.entities = [];
+  sandboxRuntime.activeDispatches = [];
   sandboxRuntime.spawnZones = [];
   sandboxRuntime.logs = [];
   sandboxRuntime.selectedEntityId = null;
+  if (dispatchLayerGroup) dispatchLayerGroup.clearLayers();
+  activeDispatchMarkers.clear();
   cloneLiveHubsToSandbox(liveHubs);
   addSandboxLog("Môi trường Sandbox sẵn sàng: Vui lòng chọn một kịch bản ở trên hoặc quét/kéo thả trên bản đồ để bắt đầu mô phỏng.", "info");
   recalculateSandboxRecommendation();
@@ -762,9 +809,14 @@ export async function loadPresetScenarioIntoSandbox(scenarioId, liveHubs) {
   sandboxRuntime.initialized = true;
   sandboxRuntime.tickCount = 0;
   sandboxRuntime.entitySeq = 1;
+  sandboxRuntime.dispatchSeq = 1;
+  sandboxRuntime.dispatchVehicleSeq = 1;
   sandboxRuntime.entities = [];
+  sandboxRuntime.activeDispatches = [];
   sandboxRuntime.spawnZones = [];
   sandboxRuntime.logs = [];
+  if (dispatchLayerGroup) dispatchLayerGroup.clearLayers();
+  activeDispatchMarkers.clear();
   cloneLiveHubsToSandbox(liveHubs);
 
   if (scenario.id === "charger-outage") {
@@ -839,18 +891,34 @@ export function runIsolatedSandboxSimulation(scenarioId, liveHubs) {
 export function recalculateSandboxRecommendation() {
   const hubs = sandboxRuntime.hubs;
   if (hubs.length < 2) return;
+
+  // Đếm số xe điều phối ảo đang trên đường đến từng Hub để tránh đề xuất chồng chéo khi xe sắp tới
+  const incomingByHub = new Map();
+  for (const dispatch of sandboxRuntime.activeDispatches) {
+    if (dispatch.status !== "in_transit") continue;
+    const remaining = dispatch.vehicles.filter((v) => v.status === "in_transit").length;
+    if (remaining > 0) {
+      incomingByHub.set(
+        dispatch.destinationHubId,
+        (incomingByHub.get(dispatch.destinationHubId) || 0) + remaining,
+      );
+    }
+  }
+
   const ranked = hubs
     .map((h) => {
-      const cap = hubCapacity(h);
-      const totalSlots = (h.totalBikes ?? h.bikes ?? 0) + (h.parking ?? 0) + (h.chargers ?? 0);
-      const currentVehicles = h.totalBikes ?? h.bikes ?? 0;
+      const incoming = incomingByHub.get(h.id) || 0;
+      const effectiveVehicles = (h.totalBikes ?? h.bikes ?? 0) + incoming;
       const freeParking = h.parking ?? 0;
+      const totalSlots = effectiveVehicles + freeParking + (h.chargers ?? 0);
+      const cap = totalSlots > 0 ? Math.round((effectiveVehicles / totalSlots) * 100) : 0;
       const availableVehicles = h.bikes ?? 0;
       return {
         ...h,
         cap,
+        incoming,
         totalSlots: Math.max(1, totalSlots),
-        currentVehicles,
+        currentVehicles: effectiveVehicles,
         freeParking,
         availableVehicles,
       };
@@ -1003,9 +1071,81 @@ export function recalculateSandboxRecommendation() {
   }
 }
 
+function stepSandboxDispatches() {
+  const deltaMs = SANDBOX_TICK_MS * sandboxRuntime.speedMultiplier;
+  for (const dispatch of sandboxRuntime.activeDispatches) {
+    if (dispatch.status !== "in_transit") continue;
+    const dest = sandboxRuntime.hubs.find((h) => h.id === dispatch.destinationHubId);
+
+    for (const vehicle of dispatch.vehicles) {
+      if (vehicle.status !== "in_transit") continue;
+      vehicle.elapsedMs += deltaMs;
+
+      // Chưa đến nhịp rời trạm (staggered convoy)
+      if (vehicle.elapsedMs <= 0) {
+        vehicle.progress = 0;
+        continue;
+      }
+
+      const progress = Math.min(1, Math.max(0, vehicle.elapsedMs / vehicle.durationMs));
+      vehicle.progress = progress;
+
+      // Nội suy chính xác men theo từng đoạn đường OpenStreetMap (theo virtual-vehicle.js)
+      const pos = interpolateAlongPolyline(dispatch.segments, dispatch.totalDistanceKm, progress);
+      if (pos) {
+        vehicle.latitude = Number(pos.latitude.toFixed(6));
+        vehicle.longitude = Number(pos.longitude.toFixed(6));
+      }
+
+      // Tiêu hao pin tỉ lệ thuận theo tiến trình quãng đường di chuyển
+      const currentDrain = Math.round(vehicle.totalTripDrain * progress);
+      vehicle.battery = Math.max(5, vehicle.startBattery - currentDrain);
+
+      // Khi phương tiện điều chuyển đã đến Hub đích
+      if (progress >= 1) {
+        vehicle.latitude = dispatch.destination.latitude;
+        vehicle.longitude = dispatch.destination.longitude;
+        vehicle.battery = Math.max(5, vehicle.startBattery - vehicle.totalTripDrain);
+        vehicle.status = vehicle.battery < 20 ? "low_battery" : "arrived";
+        dispatch.arrivedCount += 1;
+
+        if (dest) {
+          dest.totalBikes += 1;
+          if (vehicle.battery >= 20) {
+            dest.bikes += 1;
+          }
+          dest.totalBikes = Math.max(dest.bikes, dest.totalBikes);
+          if (vehicle.battery >= 20) {
+            promoteWaitingBikeQueue(dest);
+          }
+        }
+
+        if (dispatch.arrivedCount >= dispatch.vehicles.length) {
+          dispatch.status = "completed";
+          dispatch.completedAt = Date.now();
+          const avgBattery = Math.round(
+            dispatch.vehicles.reduce((sum, v) => sum + v.battery, 0) / Math.max(1, dispatch.vehicles.length),
+          );
+          const lowBatArrived = dispatch.vehicles.filter((v) => v.battery < 20).length;
+          const destCap = dest ? hubCapacity(dest) : 0;
+          addSandboxLog(
+            `✅ Điều phối ảo ${dispatch.code} hoàn tất: ${dispatch.arrivedCount}/${dispatch.quantity} xe đã đến ${dispatch.destinationName} (tải hiện tại ${destCap}%, pin TB còn ${avgBattery}%${lowBatArrived ? `, ${lowBatArrived} xe pin yếu cần sạc` : ""}).`,
+            lowBatArrived ? "warning" : "info",
+          );
+          showToast(`✅ Điều phối ảo ${dispatch.code} đã cập bến ${dispatch.destinationName} (${dispatch.arrivedCount} xe)!`);
+        }
+      }
+    }
+  }
+}
+
 function stepSandboxEntities() {
-  if (!sandboxRuntime.running || !sandboxRuntime.entities.length) return;
+  const hasActiveDispatches = sandboxRuntime.activeDispatches.some((d) => d.status === "in_transit");
+  if (!sandboxRuntime.running || (!sandboxRuntime.entities.length && !hasActiveDispatches)) return;
   sandboxRuntime.tickCount += 1;
+  if (hasActiveDispatches) {
+    stepSandboxDispatches();
+  }
   const stepMeters = 20 * sandboxRuntime.speedMultiplier;
 
   for (const entity of sandboxRuntime.entities) {
@@ -1288,7 +1428,7 @@ export function ensureSimulationLoop() {
     const mapEl = document.getElementById("sandbox-leaflet-map");
     if (!mapEl || !mapEl.isConnected) return;
     stepSandboxEntities();
-  }, 420);
+  }, SANDBOX_TICK_MS);
 }
 
 export function stopSimulationLoop() {
@@ -1483,7 +1623,7 @@ export function executeSandboxDispatch({ sourceHubId, destinationHubId, quantity
   const qty = Math.max(1, Number(quantity) || 1);
   const source = sandboxRuntime.hubs.find((h) => h.id === sourceHubId);
   const dest = sandboxRuntime.hubs.find((h) => h.id === destinationHubId);
-  if (!source || !dest) return false;
+  if (!source || !dest || source.id === dest.id) return false;
   if (source.bikes < qty) {
     showToast(`Không đủ xe sẵn sàng tại ${source.name} để điều chuyển ảo.`, "warning");
     return false;
@@ -1493,24 +1633,136 @@ export function executeSandboxDispatch({ sourceHubId, destinationHubId, quantity
     return false;
   }
 
-  // Thực hiện điều chuyển ảo ngay trong mô phỏng Sandbox (bảo toàn tổng xe)
+  // Bước 1: Khóa xe xuất phát tại Hub nguồn và giữ trước ô đỗ tại Hub đích (chưa cộng xe vào đích cho đến khi chạy tới nơi)
   source.bikes = Math.max(0, source.bikes - qty);
   source.totalBikes = Math.max(source.bikes, source.totalBikes - qty);
   source.parking += qty;
-
-  dest.totalBikes += qty;
-  dest.bikes += qty;
-  dest.totalBikes = Math.max(dest.bikes, dest.totalBikes);
   dest.parking = Math.max(0, dest.parking - qty);
 
+  // Bước 2: Tìm tuyến đường bộ OpenStreetMap (Dijkstra) và chia đoạn giống virtual-vehicle.js
+  const sourceNode = sandboxRuntime.hubNodeMap.get(source.id)
+    ?? findNearestValidRoadNode({ lat: source.latitude, lng: source.longitude });
+  const routeObj = buildRoadRouteForEntity(
+    { lat: source.latitude, lng: source.longitude, nodeIndex: sourceNode },
+    dest,
+  );
+  const waypoints = [
+    { latitude: source.latitude, longitude: source.longitude },
+    ...(routeObj.points || []).map((p) => ({ latitude: p.lat, longitude: p.lng })),
+    { latitude: dest.latitude, longitude: dest.longitude },
+  ];
+  const { segments, totalDistanceKm } = buildDispatchPolylineSegments(waypoints);
+  const durationMs = Math.round(Math.max(25_000, Math.min(60_000, 30_000 + totalDistanceKm * 12_000)));
+
+  const dispatchCode = `DSP-S${String(sandboxRuntime.dispatchSeq++).padStart(2, "0")}`;
+  const capacities = [0.55, 0.75, 0.75, 0.80, 0.90];
+  const vehicles = [];
+  for (let i = 0; i < qty; i += 1) {
+    const vSeq = sandboxRuntime.dispatchVehicleSeq++;
+    const batteryCapacityKwh = capacities[vSeq % capacities.length];
+    const startBattery = randomIntBetween(72, 95);
+    const capacityRatio = 0.75 / batteryCapacityKwh;
+    const totalTripDrain = Math.max(
+      3,
+      Math.round(totalDistanceKm * capacityRatio * DISPATCH_DRAIN_PERCENT_PER_KM),
+    );
+    const departureDelayMs = i * DISPATCH_CONVOY_STAGGER_MS;
+    vehicles.push({
+      id: `EB-V${String(vSeq).padStart(2, "0")}`,
+      dispatchCode,
+      batteryCapacityKwh,
+      startBattery,
+      battery: startBattery,
+      totalTripDrain,
+      departureDelayMs,
+      elapsedMs: -departureDelayMs,
+      durationMs,
+      progress: 0,
+      latitude: source.latitude,
+      longitude: source.longitude,
+      status: "in_transit",
+    });
+  }
+
+  const dispatchOrder = {
+    id: `${dispatchCode}-${Date.now()}`,
+    code: dispatchCode,
+    sourceHubId: source.id,
+    sourceName: source.name,
+    destinationHubId: dest.id,
+    destinationName: dest.name,
+    quantity: qty,
+    waypoints,
+    segments,
+    totalDistanceKm,
+    destination: { latitude: dest.latitude, longitude: dest.longitude },
+    durationMs,
+    vehicles,
+    arrivedCount: 0,
+    status: "in_transit",
+    startedAt: Date.now(),
+  };
+  sandboxRuntime.activeDispatches.unshift(dispatchOrder);
+  if (sandboxRuntime.activeDispatches.length > 10) {
+    sandboxRuntime.activeDispatches = sandboxRuntime.activeDispatches.filter(
+      (d, idx) => d.status === "in_transit" || idx < 6,
+    );
+  }
+
+  // Bước 3: Tự động kích hoạt vòng lặp mô phỏng nếu đang tạm dừng
+  sandboxRuntime.running = true;
+  ensureSimulationLoop();
+  const playBtn = document.querySelector('[data-action="sim-toggle-play"]');
+  if (playBtn) {
+    playBtn.className = "button button-outline";
+    playBtn.textContent = "⏸ Tạm dừng";
+  }
+
+  const estSeconds = Math.ceil((durationMs + (qty - 1) * DISPATCH_CONVOY_STAGGER_MS) / (1000 * sandboxRuntime.speedMultiplier));
+  const avgDrain = Math.round(vehicles.reduce((sum, v) => sum + v.totalTripDrain, 0) / vehicles.length);
   addSandboxLog(
-    `⚡ Đã thực thi điều phối ảo: Điều chuyển ${qty} xe từ ${source.name} (${hubCapacity(source)}%) sang ${dest.name} (${hubCapacity(dest)}%) ngay trong Sandbox.`,
+    `🚚 Điều phối ảo ${dispatchCode} xuất phát: ${qty} xe từ ${source.name} → ${dest.name} (${totalDistanceKm.toFixed(2)} km, dự kiến ~${estSeconds}s ở ${sandboxRuntime.speedMultiplier}x, tiêu hao ~${avgDrain}% pin/xe).`,
     "info",
   );
-  showToast(`Đã thực thi điều phối ảo ${qty} xe: ${source.name} → ${dest.name} trong Sandbox!`);
+  showToast(`🚚 ${dispatchCode}: ${qty} xe bắt đầu chạy từ ${source.name} → ${dest.name} (~${estSeconds}s)!`);
   recalculateSandboxRecommendation();
   syncSandboxLayersAndDOM();
   return true;
+}
+
+function createDispatchVehicleMarkerIcon(leaflet, vehicle) {
+  return leaflet.divIcon({
+    className: "sim-dispatch-marker-wrapper",
+    html: `
+      <div style="position:relative;width:34px;height:34px;background:#ea580c;border:2px solid #ffffff;border-radius:50%;display:flex;align-items:center;justify-content:center;box-shadow:0 3px 8px rgba(0,0,0,0.35);cursor:pointer;" title="${escapeHtml(vehicle.id)} (${vehicle.battery}%)">
+        <span style="position:absolute;top:-4px;left:-4px;right:-4px;bottom:-4px;border:2px solid #f59e0b;border-radius:50%;animation:pulse-marker 1.5s infinite;pointer-events:none;"></span>
+        <span style="font-size:15px;line-height:1;">🚴</span>
+        <span style="position:absolute;bottom:-8px;background:#1c2434;color:#ffffff;font-size:9px;font-weight:700;padding:0 4px;border-radius:6px;line-height:1.3;">${vehicle.battery}%</span>
+      </div>
+    `,
+    iconSize: [34, 34],
+    iconAnchor: [17, 17],
+    popupAnchor: [0, -18],
+  });
+}
+
+function formatDispatchVehiclePopup(dispatch, vehicle) {
+  const remainingMs = Math.max(0, vehicle.durationMs - Math.max(0, vehicle.elapsedMs));
+  const etaSec = Math.ceil(remainingMs / (1000 * sandboxRuntime.speedMultiplier));
+  const pct = Math.round(vehicle.progress * 100);
+  const drained = Math.max(0, vehicle.startBattery - vehicle.battery);
+  return `
+    <div style="min-width:195px;font-family:sans-serif;">
+      <strong style="color:#ea580c;font-size:14px;">🚴 ${escapeHtml(vehicle.id)} · ${escapeHtml(dispatch.code)}</strong><br>
+      <span style="display:inline-block;padding:2px 6px;border-radius:8px;font-size:10px;font-weight:bold;background:#fef3c7;color:#b45309;margin:3px 0;">
+        ĐANG ĐIỀU PHỐI ẢO (${pct}% · còn ~${etaSec}s)
+      </span><br>
+      <b>Tuyến:</b> ${escapeHtml(dispatch.sourceName)} → ${escapeHtml(dispatch.destinationName)}<br>
+      <b>Quãng đường:</b> ${dispatch.totalDistanceKm.toFixed(2)} km<br>
+      <b>Mức pin:</b> <strong>${vehicle.battery}%</strong> <small style="color:#d97706;">(−${drained}% · ${vehicle.batteryCapacityKwh} kWh)</small><br>
+      <small style="color:#64748b;">GPS: ${vehicle.latitude.toFixed(5)}, ${vehicle.longitude.toFixed(5)}</small>
+    </div>
+  `;
 }
 
 function createEntityMarkerIcon(leaflet, entity, isSelected) {
@@ -1569,10 +1821,13 @@ export async function mountSandboxMap(liveHubs) {
   if (sandboxMap && sandboxMapElement !== element) {
     sandboxMap.remove();
     sandboxMap = undefined;
+    dispatchLayerGroup = undefined;
+    activeDispatchMarkers.clear();
   }
 
   if (!sandboxMap) {
     sandboxMap = leaflet.map(element, { scrollWheelZoom: false });
+    sandboxMap.setView([10.8782, 106.8002], 15);
     sandboxMapElement = element;
     leaflet.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
       maxZoom: 19,
@@ -1583,8 +1838,8 @@ export async function mountSandboxMap(liveHubs) {
     routeLayerGroup = leaflet.layerGroup().addTo(sandboxMap);
     hubLayerGroup = leaflet.layerGroup().addTo(sandboxMap);
     entityLayerGroup = leaflet.layerGroup().addTo(sandboxMap);
+    dispatchLayerGroup = leaflet.layerGroup().addTo(sandboxMap);
 
-    sandboxMap.setView([10.8782, 106.8002], 15);
     bindMapDragAndDropEvents(leaflet, element);
   }
 
@@ -1785,6 +2040,21 @@ export function syncSandboxLayersAndDOM() {
     }
 
     routeLayerGroup.clearLayers();
+    for (const dispatch of sandboxRuntime.activeDispatches) {
+      if (dispatch.status !== "in_transit" || !dispatch.waypoints?.length) continue;
+      leaflet.polyline(
+        dispatch.waypoints.map((p) => [p.latitude, p.longitude]),
+        {
+          color: "#ea580c",
+          weight: 4,
+          opacity: 0.78,
+          dashArray: "8 6",
+          lineCap: "round",
+          lineJoin: "round",
+        },
+      ).addTo(routeLayerGroup);
+    }
+
     const selected = sandboxRuntime.entities.find((e) => e.id === sandboxRuntime.selectedEntityId);
     if (selected && selected.path?.length > 1) {
       const remainingPath = [
@@ -1818,6 +2088,41 @@ export function syncSandboxLayersAndDOM() {
       });
       marker.addTo(entityLayerGroup);
     }
+
+    if (dispatchLayerGroup) {
+      const activeIds = new Set();
+      for (const dispatch of sandboxRuntime.activeDispatches) {
+        if (dispatch.status !== "in_transit") continue;
+        for (const vehicle of dispatch.vehicles) {
+          if (vehicle.status !== "in_transit" || vehicle.elapsedMs < 0) continue;
+          activeIds.add(vehicle.id);
+          const latLng = [vehicle.latitude, vehicle.longitude];
+          const existing = activeDispatchMarkers.get(vehicle.id);
+          if (existing) {
+            existing.marker.setLatLng(latLng);
+            if (existing.lastBattery !== vehicle.battery) {
+              existing.marker.setIcon(createDispatchVehicleMarkerIcon(leaflet, vehicle));
+              existing.lastBattery = vehicle.battery;
+            }
+            existing.marker.setPopupContent(formatDispatchVehiclePopup(dispatch, vehicle));
+          } else {
+            const marker = leaflet.marker(latLng, {
+              icon: createDispatchVehicleMarkerIcon(leaflet, vehicle),
+              zIndexOffset: 850,
+            });
+            marker.bindPopup(formatDispatchVehiclePopup(dispatch, vehicle));
+            marker.addTo(dispatchLayerGroup);
+            activeDispatchMarkers.set(vehicle.id, { marker, lastBattery: vehicle.battery });
+          }
+        }
+      }
+      for (const [vid, entry] of activeDispatchMarkers.entries()) {
+        if (!activeIds.has(vid)) {
+          dispatchLayerGroup.removeLayer(entry.marker);
+          activeDispatchMarkers.delete(vid);
+        }
+      }
+    }
   }
 
   updateSandboxDOMPanels();
@@ -1838,6 +2143,20 @@ function statusLabelForEntity(entity) {
 }
 
 function updateSandboxDOMPanels() {
+  const activeDispatches = sandboxRuntime.activeDispatches.filter((d) => d.status === "in_transit");
+  const incomingByHub = new Map();
+  let inTransitDispatchVehicles = 0;
+  for (const dispatch of activeDispatches) {
+    const remaining = dispatch.vehicles.filter((v) => v.status === "in_transit").length;
+    inTransitDispatchVehicles += remaining;
+    if (remaining > 0) {
+      incomingByHub.set(
+        dispatch.destinationHubId,
+        (incomingByHub.get(dispatch.destinationHubId) || 0) + remaining,
+      );
+    }
+  }
+
   const statsBar = document.getElementById("sandbox-live-stats");
   if (statsBar) {
     const total = sandboxRuntime.entities.length;
@@ -1849,9 +2168,9 @@ function updateSandboxDOMPanels() {
     statsBar.innerHTML = `
       <div class="sim-stat-pill"><span>Tổng tài khoản</span><b>${total}</b></div>
       <div class="sim-stat-pill"><span>Đang chạy trên đường</span><b class="text-primary">${moving}</b></div>
+      <div class="sim-stat-pill"><span>Xe điều phối ảo</span><b style="color:#ea580c">${inTransitDispatchVehicles}</b></div>
       <div class="sim-stat-pill"><span>Sạc pin / Chờ sạc</span><b class="text-warning">${lowBat}</b></div>
-      <div class="sim-stat-pill"><span>Hỏng trên đường (Chờ thu hồi)</span><b class="text-danger">${brokenRoad}</b></div>
-      <div class="sim-stat-pill"><span>Hỏng về trạm (Khóa ô)</span><b class="text-danger">${brokenHub}</b></div>
+      <div class="sim-stat-pill"><span>Sự cố hỏng / 0% pin</span><b class="text-danger">${brokenRoad + brokenHub}</b></div>
       <div class="sim-stat-pill"><span>Đã hoàn tất tại Hub</span><b class="text-success">${arrived}</b></div>
     `;
   }
@@ -1861,11 +2180,12 @@ function updateSandboxDOMPanels() {
     hubsPanel.innerHTML = sandboxRuntime.hubs.map((hub) => {
       const cap = hubCapacity(hub);
       const st = statusForHub(hub);
+      const incoming = incomingByHub.get(hub.id) || 0;
       return `
         <div class="sim-hub-card">
           <div class="sim-hub-head">
             <div>
-              <b>${escapeHtml(hub.name)}</b>
+              <b>${escapeHtml(hub.name)}${incoming > 0 ? `<span class="sim-incoming-badge">🚚 +${incoming} đang đến</span>` : ""}</b>
               <small>Trước mô phỏng: ${hub.beforeCapacity}% → Hiện tại: <strong>${cap}%</strong></small>
             </div>
             <span class="status-tag ${st.className}"><i></i>${st.text} · ${cap}%</span>
@@ -2009,6 +2329,38 @@ function updateSandboxDOMPanels() {
       recTitle = "Mạng lưới ổn định trong dải an toàn";
     }
 
+    const activeDispatchesHtml = activeDispatches.length > 0 ? `
+      <div class="sim-active-dispatches">
+        ${activeDispatches.map((d) => {
+          const avgProgress = Math.round(
+            (d.vehicles.reduce((sum, v) => sum + (v.status === "in_transit" ? v.progress : 1), 0) / Math.max(1, d.vehicles.length)) * 100,
+          );
+          const maxRemainingMs = d.vehicles.reduce((maxMs, v) => {
+            if (v.status !== "in_transit") return maxMs;
+            const rem = Math.max(0, v.durationMs - v.elapsedMs);
+            return Math.max(maxMs, rem);
+          }, 0);
+          const etaSec = Math.ceil(maxRemainingMs / (1000 * sandboxRuntime.speedMultiplier));
+          const avgBattery = Math.round(
+            d.vehicles.reduce((sum, v) => sum + v.battery, 0) / Math.max(1, d.vehicles.length),
+          );
+          return `
+            <div class="sim-dispatch-progress-row">
+              <div class="sim-dispatch-progress-head">
+                <div>
+                  <strong style="color:#c2410c;">🚚 ${escapeHtml(d.code)}</strong>:
+                  <b>${escapeHtml(d.sourceName)}</b> → <b>${escapeHtml(d.destinationName)}</b>
+                  <span class="text-secondary">(${d.totalDistanceKm.toFixed(2)} km · Đã tới ${d.arrivedCount}/${d.quantity} xe · Pin TB ${avgBattery}%)</span>
+                </div>
+                <span class="status-tag status-amber"><i class="pulse-dot"></i> ${avgProgress}% · còn ~${etaSec}s</span>
+              </div>
+              <div class="progress-track"><i class="status-amber" style="width:${Math.max(4, avgProgress)}%"></i></div>
+            </div>
+          `;
+        }).join("")}
+      </div>
+    ` : "";
+
     recPanel.innerHTML = `
       <div class="d-flex align-items-center justify-content-between flex-wrap gap-3">
         <div>
@@ -2032,6 +2384,7 @@ function updateSandboxDOMPanels() {
           📋 Mở trang điều phối thực tế →
         </button>`}
       </div>
+      ${activeDispatchesHtml}
     `;
   }
 

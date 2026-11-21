@@ -43,7 +43,7 @@ export const INITIAL_STATE = {
   ownedVehicles: [],
   chargingSessions: [],
   deviceEnrollment: null,
-  incidents: INITIAL_INCIDENTS,
+  incidents: [],
   dispatchStatus: "Đề xuất mới",
   selectedScenario: null,
   scenarioRun: false,

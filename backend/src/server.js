@@ -11,7 +11,6 @@ import {
 } from "./services/business.service.js";
 import {
   expireQueuedChargingSessions,
-  resumeChargingSessions,
   scheduleChargingQueues,
 } from "./services/charging.service.js";
 
@@ -28,9 +27,6 @@ async function start() {
   await runMigrations();
   await createBootstrapOperator();
   const mqttClient = startMqttClient();
-  await resumeChargingSessions().catch((error) => {
-    process.stderr.write(`Initial charging session resume failed: ${error.message}\n`);
-  });
   const reservationExpiryTimer = setInterval(() => {
     expireReservations()
       .then(promoteReservationQueues)

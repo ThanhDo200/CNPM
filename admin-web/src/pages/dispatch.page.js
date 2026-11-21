@@ -33,7 +33,7 @@ export function renderDispatch(state) {
   } else if (proposed) {
     actionButtons = `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="button button-outline" data-action="new-dispatch">Chỉnh sửa</button><button class="button button-outline" data-action="reject-dispatch" data-id="${dispatch.id}">Từ chối đề xuất</button><button class="button button-primary" data-action="approve-dispatch" data-id="${dispatch.id}">Phê duyệt &amp; Giao thực hiện ${icon("arrow")}</button></div>`;
   } else if (approved) {
-    actionButtons = `<button class="button button-primary" data-action="complete-dispatch" data-id="${dispatch.id}">Xác nhận xe đã đến Hub đích ${icon("arrow")}</button>`;
+    actionButtons = `<div style="display:flex;gap:8px;align-items:center;"><span class="status-tag status-amber"><i class="pulse-dot"></i> Đang tự động di chuyển đến Hub đích theo tuyến đường...</span></div>`;
   } else if (completed) {
     actionButtons = `<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="button button-soft" disabled>Đã hoàn tất</button><button class="button button-outline" data-action="new-dispatch">Tạo lệnh mới</button></div>`;
   }

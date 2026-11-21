@@ -108,13 +108,15 @@ export async function handleOperatorAction(action, data, { render, setPage, refr
     }
     syncSandboxLayersAndDOM();
   } else if (action === "sim-speed") {
-    const nextSpeed = sandboxRuntime.speedMultiplier === 1 ? 2 : sandboxRuntime.speedMultiplier === 2 ? 4 : 1;
+    const levels = [1, 2, 4, 8];
+    const requested = Number(data.speed);
+    const nextSpeed = levels.includes(requested)
+      ? requested
+      : levels[(levels.indexOf(sandboxRuntime.speedMultiplier) + 1) % levels.length];
     sandboxRuntime.speedMultiplier = nextSpeed;
-    const btn = document.querySelector('[data-action="sim-speed"]');
-    if (btn) {
-      btn.dataset.speed = String(nextSpeed === 1 ? 2 : nextSpeed === 2 ? 4 : 1);
-      btn.textContent = `Tốc độ: ${nextSpeed}x`;
-    }
+    document.querySelectorAll('[data-action="sim-speed"]').forEach((btn) => {
+      btn.classList.toggle("active", Number(btn.dataset.speed) === nextSpeed);
+    });
     syncSandboxLayersAndDOM();
   } else if (action === "sim-reset") {
     await resetSandboxToCleanState(state.hubs);

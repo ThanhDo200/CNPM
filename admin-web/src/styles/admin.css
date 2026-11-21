@@ -282,10 +282,49 @@
   color: white;
   box-shadow: 0px 8px 13px -3px rgba(0, 0, 0, 0.08);
 }
-.sandbox-banner::after { position: absolute; top: -75px; right: 10%; width: 200px; height: 200px; border: 1px solid rgba(60, 80, 224, .35); border-radius: 50%; content: ""; }
-.sandbox-banner-icon { display: grid; width: 46px; height: 46px; flex: 0 0 auto; place-items: center; border-radius: 8px; background: #3c50e0; color: #ffffff; }
+.sandbox-banner::after { position: absolute; top: -75px; right: 10%; width: 200px; height: 200px; border: 1px solid rgba(60, 80, 224, .35); border-radius: 50%; content: ""; pointer-events: none; z-index: 0; }
+.sandbox-banner-icon { position: relative; z-index: 2; display: grid; width: 46px; height: 46px; flex: 0 0 auto; place-items: center; border-radius: 8px; background: #3c50e0; color: #ffffff; }
 .sandbox-banner-icon .icon { width: 22px; height: 22px; }
-.sandbox-banner > div:nth-child(2) { position: relative; z-index: 1; flex: 1; }
+.sandbox-banner > div { position: relative; z-index: 2; }
+.sandbox-banner > div:nth-child(2) { flex: 1; }
+.sim-speed-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid rgba(203, 213, 225, 0.35);
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.35);
+}
+.sim-speed-label {
+  padding: 0 7px;
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sim-speed-btn {
+  min-width: 34px;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.sim-speed-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+.sim-speed-btn.active {
+  background: #3c50e0;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(60, 80, 224, 0.45);
+}
 .sandbox-label { color: #93c5fd; font-size: 10px; font-weight: 700; letter-spacing: 1px; }
 .sandbox-banner h2 { margin: 4px 0; font-size: 19px; font-weight: 750; letter-spacing: -.4px; }
 .sandbox-banner p { margin: 0; color: #cbd5e1; font-size: 12px; }
@@ -353,7 +392,7 @@
 
 .sim-stats-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 12px;
 }
 .sim-stat-pill {
@@ -548,8 +587,51 @@
 .sim-map-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .sim-map-legend i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 .sim-leg-blue { background: #3c50e0; }
+.sim-leg-dispatch { background: #ea580c; }
 .sim-leg-amber { background: #f59e0b; }
 .sim-leg-red { background: #dc2626; }
+
+.sim-dispatch-marker-wrapper {
+  background: transparent;
+  border: 0;
+  transition: transform 0.4s linear !important;
+}
+.sim-active-dispatches {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed #cbd5e1;
+}
+.sim-dispatch-progress-row {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid #fed7aa;
+  border-left: 4px solid #f59e0b;
+  border-radius: 6px;
+  background: #fffbeb;
+  font-size: 12px;
+}
+.sim-dispatch-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sim-incoming-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border-radius: 9999px;
+  background: #fef3c7;
+  color: #b45309;
+  font-size: 10px;
+  font-weight: 700;
+}
 
 /* Simulated Vehicle / Fake Account Map Pins */
 .sim-entity-icon-wrapper { background: transparent; border: 0; }

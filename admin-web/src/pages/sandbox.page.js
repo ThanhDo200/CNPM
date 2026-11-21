@@ -25,9 +25,14 @@ export function renderSandbox(state) {
         <button type="button" class="button ${sandboxRuntime.running ? "button-outline" : "button-primary"}" data-action="sim-toggle-play">
           ${sandboxRuntime.running ? "⏸ Tạm dừng" : (sandboxRuntime.entities.length ? "▶ Tiếp tục chạy" : "▶ Bắt đầu chạy")}
         </button>
-        <button type="button" class="button button-outline" data-action="sim-speed" data-speed="${sandboxRuntime.speedMultiplier === 1 ? 2 : sandboxRuntime.speedMultiplier === 2 ? 4 : 1}">
-          Tốc độ: ${sandboxRuntime.speedMultiplier}x
-        </button>
+        <div class="sim-speed-group" role="group" aria-label="Tốc độ mô phỏng">
+          <span class="sim-speed-label">Tốc độ</span>
+          ${[1, 2, 4, 8].map((spd) => `
+            <button type="button" class="sim-speed-btn ${sandboxRuntime.speedMultiplier === spd ? "active" : ""}" data-action="sim-speed" data-speed="${spd}">
+              ${spd}x
+            </button>
+          `).join("")}
+        </div>
         <button type="button" class="button button-outline" data-action="sim-reset">
           Làm mới Sandbox
         </button>
@@ -168,6 +173,7 @@ export function renderSandbox(state) {
             </div>
             <div class="sim-map-legend">
               <span><i class="sim-leg-blue"></i> Đang di chuyển</span>
+              <span><i class="sim-leg-dispatch"></i> Điều phối ảo</span>
               <span><i class="sim-leg-amber"></i> Pin yếu (&lt;20%)</span>
               <span><i class="sim-leg-red"></i> Hỏng xe / 0% pin</span>
             </div>

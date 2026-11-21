@@ -14,6 +14,7 @@ import {
   getStudentState,
   listDispatches,
   listIncidents,
+  listOperatorVehicles,
   listWalletTransactions,
   rejectDispatch,
   startTrip,
@@ -301,6 +302,14 @@ export async function completeDispatchRequest(req, res, next) {
   if (!idSchema.safeParse(req.params.id).success) return res.status(400).json({ error: "Mã điều phối không hợp lệ." });
   try {
     res.json({ dispatch: await completeDispatch(req.params.id) });
+  } catch (error) {
+    try { respondError(res, error); } catch (unhandled) { next(unhandled); }
+  }
+}
+
+export async function getOperatorVehicles(_req, res, next) {
+  try {
+    res.json({ vehicles: await listOperatorVehicles() });
   } catch (error) {
     try { respondError(res, error); } catch (unhandled) { next(unhandled); }
   }

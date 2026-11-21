@@ -1,6 +1,7 @@
 import { randomInt } from "node:crypto";
 import { pool } from "../db/pool.js";
 import { haversineKm, nearestHubs, shortestRoadPath } from "./routing.service.js";
+import { publishMqtt } from "../iot/mqtt.transport.js";
 import {
   activateTripCharging,
   listOwnedVehicles,
@@ -1290,6 +1291,11 @@ export async function rejectDispatch(dispatchId, operatorId, reason = "Operator 
 
 export async function approveDispatch(dispatchId, operatorId) {
   const client = await pool.connect();
+  let sourceHubForMqtt = null;
+  let destHubForMqtt = null;
+  let vehicleIdsForMqtt = [];
+  let sourceHubId = null;
+  let destinationHubId = null;
   try {
     await client.query("BEGIN");
     const order = await client.query(
@@ -1302,6 +1308,8 @@ export async function approveDispatch(dispatchId, operatorId) {
       throw error;
     }
     const dispatch = order.rows[0];
+    sourceHubId = dispatch.source_hub_id;
+    destinationHubId = dispatch.destination_hub_id;
     if (dispatch.status !== "proposed") {
       const error = new Error("Lệnh điều phối này đã được xử lý.");
       error.status = 409;
@@ -1310,10 +1318,13 @@ export async function approveDispatch(dispatchId, operatorId) {
     // Khóa các Hub theo thứ tự ID tăng dần để ngăn ngừa hoàn toàn Deadlock (khóa chéo)
     const hubIds = [dispatch.source_hub_id, dispatch.destination_hub_id].sort();
     const lockedHubs = await client.query(
-      "SELECT id, free_parking FROM hubs WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE",
+      "SELECT id, name, latitude, longitude, free_parking FROM hubs WHERE id = ANY($1::text[]) ORDER BY id FOR UPDATE",
       [hubIds],
     );
     const destHub = lockedHubs.rows.find((h) => h.id === dispatch.destination_hub_id);
+    const sourceHub = lockedHubs.rows.find((h) => h.id === dispatch.source_hub_id);
+    sourceHubForMqtt = sourceHub;
+    destHubForMqtt = destHub;
     if (!destHub || destHub.free_parking < dispatch.quantity) {
       const remaining = destHub?.free_parking ?? 0;
       const error = new Error(`Hub đích chỉ còn ${remaining} chỗ đỗ trống, không đủ để giữ cho ${dispatch.quantity} xe.`);
@@ -1330,6 +1341,7 @@ export async function approveDispatch(dispatchId, operatorId) {
       error.status = 409;
       throw error;
     }
+    vehicleIdsForMqtt = vehicles.rows.map((v) => v.id);
     for (const vehicle of vehicles.rows) {
       await client.query("UPDATE vehicles SET status = 'in_transit' WHERE id = $1", [vehicle.id]);
       await client.query(
@@ -1359,6 +1371,29 @@ export async function approveDispatch(dispatchId, operatorId) {
   } finally {
     client.release();
   }
+
+  // Bắn tin MQTT cho Simulator để giả lập di chuyển xe trên đường theo OpenStreetMap
+  if (sourceHubForMqtt && destHubForMqtt && vehicleIdsForMqtt.length > 0) {
+    const originPoint = { latitude: Number(sourceHubForMqtt.latitude), longitude: Number(sourceHubForMqtt.longitude) };
+    const destPoint = { latitude: Number(destHubForMqtt.latitude), longitude: Number(destHubForMqtt.longitude) };
+    const roadRoute = shortestRoadPath(originPoint, destPoint);
+    const waypoints = roadRoute?.geometry && roadRoute.geometry.length > 1
+      ? roadRoute.geometry
+      : [originPoint, destPoint];
+
+    publishMqtt("hubly/dispatch/start", {
+      dispatchId,
+      vehicleIds: vehicleIdsForMqtt,
+      sourceHubId,
+      destinationHubId,
+      waypoints,
+      distanceKm: roadRoute?.distanceKm || 1.2,
+      durationMs: 50_000, // Giãn thời gian di chuyển ra 50s cho xe chạy từ tốn, thực tế
+    }).catch((err) => {
+      process.stderr.write(`Failed to publish dispatch start command: ${err.message}\n`);
+    });
+  }
+
   return (await listDispatches()).find((dispatch) => dispatch.id === dispatchId);
 }
 
@@ -1414,3 +1449,35 @@ export async function completeDispatch(dispatchId) {
   }
   return (await listDispatches()).find((dispatch) => dispatch.id === dispatchId);
 }
+
+export async function listOperatorVehicles() {
+  const result = await pool.query(
+    `SELECT v.id, v.hub_id, h.name AS hub_name, v.latitude, v.longitude,
+            v.battery, v.battery_capacity_kwh, v.status, v.updated_at,
+            active_dsp.dispatch_code, dest_h.name AS destination_hub_name
+     FROM vehicles v
+     LEFT JOIN hubs h ON h.id = v.hub_id
+     LEFT JOIN (
+       SELECT DISTINCT ON (dv.vehicle_id) dv.vehicle_id, d.dispatch_code, d.destination_hub_id
+       FROM dispatch_vehicles dv
+       JOIN dispatch_orders d ON d.id = dv.dispatch_id AND d.status = 'approved'
+       ORDER BY dv.vehicle_id, d.created_at DESC
+     ) active_dsp ON active_dsp.vehicle_id = v.id
+     LEFT JOIN hubs dest_h ON dest_h.id = active_dsp.destination_hub_id
+     ORDER BY v.id`,
+  );
+  return result.rows.map((r) => ({
+    id: r.id,
+    hubId: r.hub_id,
+    hubName: r.hub_name || "Ngoài trạm",
+    latitude: Number(r.latitude),
+    longitude: Number(r.longitude),
+    battery: Number(r.battery),
+    batteryCapacityKwh: Number(r.battery_capacity_kwh),
+    status: r.status,
+    updatedAt: r.updated_at ? new Date(r.updated_at).getTime() : Date.now(),
+    dispatchCode: r.dispatch_code || null,
+    destinationHubName: r.destination_hub_name || null,
+  }));
+}
+

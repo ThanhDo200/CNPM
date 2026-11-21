@@ -196,17 +196,20 @@
 .wallet-note { display: flex; align-items: center; gap: 6px; margin: 14px 0 0; color: #929c95; font-size: 9px; }
 .wallet-note .icon { width: 13px; height: 13px; }
 .wallet-topup-form { display: grid; gap: 8px; max-width: 640px; }
-.wallet-topup-form label { color: #4a5750; font-size: 10px; font-weight: 650; }
-.wallet-amount-row { display: flex; gap: 9px; }
-.wallet-amount-row input { min-width: 0; min-height: 40px; flex: 1; padding: 0 11px; border: 1px solid #dfe7df; border-radius: 9px; background: #fbfcfa; color: var(--ink); font: inherit; }
-.wallet-amount-row input:focus { outline: 3px solid rgba(23, 104, 78, .18); border-color: var(--green); }
+.wallet-topup-form label { margin-bottom: 0; color: #4a5750; font-size: 12px; font-weight: 650; }
+.wallet-amount-row { display: flex; align-items: stretch; gap: 10px; }
+.wallet-amount-row input,
+.wallet-amount-row .form-control { width: 100%; min-width: 0; min-height: 42px; flex: 1 1 auto; padding: 0 12px; border: 1px solid #dfe7df; border-radius: 9px; background: #fbfcfa; color: var(--ink); font: inherit; font-size: 13px; }
+.wallet-amount-row input:focus,
+.wallet-amount-row .form-control:focus { outline: 3px solid rgba(23, 104, 78, .18); border-color: var(--green); box-shadow: none; }
+.wallet-amount-row .button { flex: 0 0 auto; white-space: nowrap; }
 .wallet-preview { margin: 3px 0 0; color: #718078; font-size: 10px; }
 .wallet-preview b { color: var(--green); }
 .wallet-transactions { display: grid; gap: 8px; }
 .wallet-transaction { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 11px 13px; border: 1px solid #edf0ed; border-radius: 10px; background: #fcfdfb; }
-.wallet-transaction > div { display: grid; gap: 4px; min-width: 0; }
-.wallet-transaction b { overflow: hidden; color: #4a5750; font-size: 9px; text-overflow: ellipsis; }
-.wallet-transaction small { color: #88938b; font-size: 8px; }
+.wallet-transaction > div { display: grid; gap: 4px; min-width: 0; max-width: 100%; }
+.wallet-transaction b { overflow: hidden; color: #4a5750; font-size: 12px; text-overflow: ellipsis; }
+.wallet-transaction small { color: #88938b; font-size: 10px; overflow-wrap: anywhere; word-break: break-word; }
 .wallet-transaction strong { flex: 0 0 auto; color: var(--green); font-size: 10px; }
 
 .location-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px 20px; margin-top: 20px; padding: 18px 20px; border: 1px solid #e4ebe3; border-radius: 15px; background: white; }

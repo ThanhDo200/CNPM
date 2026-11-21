@@ -10,7 +10,7 @@ import {
   saveSharedLocation,
 } from "/shared/services/location.service.js";
 import { fetchStudentState, fetchWalletTransactions } from "/shared/services/business.client.js";
-import { mountRoadMap } from "/shared/services/road-map-ui.service.js";
+import { mountRoadMap, updateRoadMapVehicles } from "/shared/services/road-map-ui.service.js";
 import { icon } from "/shared/ui/icons.js";
 import { activeIncidentCount, formatCountdown } from "/shared/ui/format.js";
 import { renderAuthScreen } from "/mobile-app/src/screens/auth.screen.js";
@@ -18,7 +18,7 @@ import { renderStudentHome } from "/mobile-app/src/screens/home.screen.js";
 import { renderHubs } from "/mobile-app/src/screens/hubs.screen.js";
 import { renderTrip } from "/mobile-app/src/screens/trip.screen.js";
 import { renderWallet } from "/mobile-app/src/screens/wallet.screen.js";
-import { renderOperatorOverview } from "/admin-web/src/pages/overview.page.js";
+import { renderOperatorOverview, movingVehicleRow, operatorVehicleRow } from "/admin-web/src/pages/overview.page.js";
 import { renderDispatch } from "/admin-web/src/pages/dispatch.page.js";
 import { renderIncidents } from "/admin-web/src/pages/incidents.page.js";
 import { renderSandbox } from "/admin-web/src/pages/sandbox.page.js";
@@ -93,9 +93,9 @@ function mountVisibleMap() {
   const userLocation = state.userLocation
     || state.locationRecommendation?.origin
     || (state.roadRoute?.origin && !state.roadRoute.origin.hubId ? state.roadRoute.origin : null);
-  mountRoadMap(element, state.hubs, state.roadRoute, userLocation).catch((error) => {
+  mountRoadMap(element, state.hubs, state.roadRoute, userLocation, state.vehicles).catch((error) => {
     console.error("Không thể tải bản đồ:", error);
-    showToast("Không thể tải bản đồ. Hãy kiểm tra kết nối Internet rồi thử lại.", "error");
+    showToast(error.message || "Không thể tải bản đồ. Hãy kiểm tra kết nối Internet rồi thử lại.", "error");
   });
 }
 
@@ -220,6 +220,7 @@ async function handleAction(button) {
       lowBatteryNotifiedTripId = undefined;
       window.clearInterval(hubRefreshTimer);
       window.clearInterval(chargingRefreshTimer);
+      window.clearInterval(operatorRefreshTimer);
       window.clearInterval(countdownTimer);
       stopSimulationLoop();
       render();
@@ -416,6 +417,7 @@ app.addEventListener("submit", async (event) => {
     window.clearInterval(hubRefreshTimer);
     hubRefreshTimer = window.setInterval(() => refreshHubs(), 30_000);
     startChargingStatusPolling();
+    startOperatorStatusPolling();
   } catch (error) {
     state.authSubmitting = false;
     state.authError = error.message;
@@ -425,9 +427,13 @@ app.addEventListener("submit", async (event) => {
 
 async function refreshHubs() {
   try {
-    state.hubs = await fetchHubs();
+    const freshHubs = await fetchHubs();
+    const hubsChanged = JSON.stringify(freshHubs) !== JSON.stringify(state.hubs);
+    state.hubs = freshHubs;
     const isTyping = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
-    if (state.user && activePage() !== "sandbox" && !isTyping) render();
+    if (hubsChanged && state.user && activePage() !== "sandbox" && !isTyping) {
+      render();
+    }
   } catch (error) {
     console.error("Không thể cập nhật Hub:", error);
     showToast("Không thể cập nhật dữ liệu Hub từ máy chủ.", "error");
@@ -454,13 +460,30 @@ async function refreshChargingStatus() {
   if (!state.user || state.role !== "student") return;
   const previous = new Map((state.chargingSessions || []).map((session) => [session.id, session.status]));
   const previousReservationStatus = state.reservation?.status;
+  const previousReservationId = state.reservation?.id;
+  const previousTripId = state.trip?.id;
+  const previousTripBattery = state.trip?.battery;
+  const previousTripStatus = state.trip?.vehicleStatus;
+
   const student = await fetchStudentState();
+
+  const reservationChanged = (previousReservationStatus !== student.reservation?.status)
+    || (previousReservationId !== student.reservation?.id);
+  const tripChanged = (previousTripId !== student.trip?.id)
+    || (previousTripBattery !== student.trip?.battery)
+    || (previousTripStatus !== student.trip?.vehicleStatus);
+  const sessionsChanged = ((state.chargingSessions || []).length !== (student.chargingSessions || []).length)
+    || (student.chargingSessions || []).some((s) => previous.get(s.id) !== s.status);
+
   state.reservation = student.reservation;
   state.trip = student.trip;
   state.ownedVehicles = student.ownedVehicles || [];
   state.chargingSessions = student.chargingSessions || [];
+
   const isTyping = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
-  if (!isTyping) render();
+  if ((reservationChanged || tripChanged || sessionsChanged) && !isTyping) {
+    render();
+  }
   if (state.trip && state.trip.battery < 20 && lowBatteryNotifiedTripId !== state.trip.id) {
     lowBatteryNotifiedTripId = state.trip.id;
     const recommendation = state.trip.chargingRecommendation;
@@ -494,21 +517,127 @@ function startChargingStatusPolling() {
   }, 10_000);
 }
 
-async function refreshOperatorData() {
+async function refreshOperatorData(fullRender = true) {
   if (!state.user || state.user.role !== "operator") return;
-  const [incidentResult, dispatchResult] = await Promise.all([
+  const previousLatest = state.dispatches?.[0];
+  const previousDispatchSig = `${previousLatest?.id || ""}:${previousLatest?.status || ""}:${state.dispatches?.length || 0}`;
+  const [incidentResult, dispatchResult, vehicleResult] = await Promise.all([
     fetch("/api/operator/incidents", { credentials: "same-origin", cache: "no-store" }).then(readApiResponse),
     fetch("/api/operator/dispatches", { credentials: "same-origin", cache: "no-store" }).then(readApiResponse),
+    fetch("/api/operator/vehicles", { credentials: "same-origin", cache: "no-store" }).then(readApiResponse).catch(() => ({ vehicles: [] })),
   ]);
   state.incidents = incidentResult.incidents;
   state.dispatches = dispatchResult.dispatches;
+  state.vehicles = vehicleResult.vehicles || [];
   const latest = state.dispatches[0];
+  const nextDispatchSig = `${latest?.id || ""}:${latest?.status || ""}:${state.dispatches?.length || 0}`;
+  const dispatchChanged = previousDispatchSig !== nextDispatchSig;
   state.dispatchStatus = latest?.status === "approved" ? "Đang điều phối"
     : latest?.status === "completed" ? "Hoàn thành"
       : "Đề xuất mới";
-  if (activePage() !== "sandbox") {
-    render();
+
+  updateOperatorIncidentBadge(state);
+
+  if (dispatchChanged && !fullRender) {
+    refreshHubs().catch(() => {});
   }
+
+  if (activePage() === "overview") {
+    updateRoadMapVehicles(state.vehicles);
+    updateOperatorLiveTables(state);
+    if (fullRender) render();
+  } else if (activePage() === "dispatch") {
+    if (fullRender || dispatchChanged) render();
+  } else if (activePage() !== "sandbox") {
+    if (fullRender) render();
+  }
+}
+
+function updateOperatorIncidentBadge(state) {
+  const count = activeIncidentCount(state);
+  document.querySelectorAll('[data-action="go"][data-page="incidents"]').forEach((btn) => {
+    const existing = btn.querySelector("em");
+    if (count > 0) {
+      if (existing) existing.textContent = String(count);
+      else {
+        const badge = document.createElement("em");
+        badge.textContent = String(count);
+        btn.appendChild(badge);
+      }
+    } else if (existing) {
+      existing.remove();
+    }
+  });
+  const metricEl = document.getElementById("overview-metric-incidents");
+  if (metricEl) {
+    metricEl.textContent = count.toString().padStart(2, "0");
+  }
+}
+
+function updateOperatorLiveTables(state) {
+  const uniqueVehicles = Array.from(
+    new Map((state.vehicles || []).map((v) => [v.id, v])).values(),
+  );
+  state.vehicles = uniqueVehicles;
+
+  const movingVehicles = uniqueVehicles.filter(
+    (v) => v.status === "in_transit" || v.status === "in_use",
+  );
+
+  const movingHeadingH2 = document.getElementById("live-moving-heading")
+    || document.querySelector(".live-moving-panel h2");
+  if (movingHeadingH2) {
+    movingHeadingH2.textContent = `Phương tiện đang di chuyển ngoài trạm (${movingVehicles.length} xe)`;
+  }
+
+  const movingBadge = document.getElementById("live-moving-badge");
+  if (movingBadge) {
+    movingBadge.innerHTML = movingVehicles.length > 0
+      ? '<span class="live-pill" style="background: rgba(245, 158, 11, 0.15); color: #d97706;"><i style="background: #f59e0b;"></i> Đang di chuyển</span>'
+      : '<span class="status-tag status-green"><i></i> Mạng lưới ổn định</span>';
+  }
+
+  const movingContainer = document.getElementById("live-moving-table-container");
+  if (movingContainer) {
+    if (movingVehicles.length > 0) {
+      movingContainer.innerHTML = `
+        <div class="table-card">
+          <div class="table-head" style="grid-template-columns: 100px 140px 1fr 100px 160px;">
+            <span>MÃ XE</span><span>TRẠNG THÁI</span><span>HÀNH TRÌNH / ĐÍCH ĐẾN</span><span>MỨC PIN</span><span>TỌA ĐỘ GPS (LIVE)</span>
+          </div>
+          ${movingVehicles.map(movingVehicleRow).join("")}
+        </div>
+      `;
+    } else {
+      movingContainer.innerHTML = '<div style="padding: 16px; text-align: center; color: var(--text-muted, #64748b); font-size: 13px;">Hiện không có xe nào đang di chuyển ngoài đường. Toàn bộ xe công cộng đang đỗ tại các Hub.</div>';
+    }
+  }
+
+  const fleetTotal = document.getElementById("fleet-count-total");
+  if (fleetTotal) fleetTotal.textContent = `Danh mục toàn bộ phương tiện công cộng (${uniqueVehicles.length || 34} xe)`;
+  const fleetReady = document.getElementById("fleet-count-ready");
+  if (fleetReady) fleetReady.innerHTML = `<i></i> Sẵn sàng: ${uniqueVehicles.filter((v) => v.status === "ready").length}`;
+  const fleetMoving = document.getElementById("fleet-count-moving");
+  if (fleetMoving) fleetMoving.innerHTML = `<i></i> Di chuyển: ${movingVehicles.length}`;
+  const fleetLow = document.getElementById("fleet-count-low");
+  if (fleetLow) fleetLow.innerHTML = `<i></i> Pin &lt; 20%: ${uniqueVehicles.filter((v) => v.battery < 20).length}`;
+
+  const fleetRows = document.getElementById("fleet-rows-container");
+  if (fleetRows && uniqueVehicles.length > 0) {
+    fleetRows.innerHTML = uniqueVehicles.map(operatorVehicleRow).join("");
+  }
+}
+
+let operatorRefreshTimer;
+function startOperatorStatusPolling() {
+  window.clearInterval(operatorRefreshTimer);
+  if (!state.user || state.role !== "operator") return;
+  operatorRefreshTimer = window.setInterval(() => {
+    if (state.user?.role === "operator" && (activePage() === "overview" || activePage() === "dispatch")) {
+      const isTyping = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName);
+      if (!isTyping) refreshOperatorData(false).catch(() => {});
+    }
+  }, 2000);
 }
 
 async function readApiResponse(response) {
@@ -628,6 +757,7 @@ async function initialize() {
     }
     hubRefreshTimer = window.setInterval(() => refreshHubs(), 30_000);
     startChargingStatusPolling();
+    startOperatorStatusPolling();
   }
 }
 

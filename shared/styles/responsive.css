@@ -39,18 +39,18 @@
 }
 
 @media (max-width: 680px) {
-  body { min-width: 320px; font-size: 13px; }
+  body { min-width: 320px; overflow-x: clip; font-size: 13px; }
   .sidebar { display: none; }
-  .main-column { margin-left: 0; padding-bottom: calc(67px + env(safe-area-inset-bottom)); }
-  .topbar { position: sticky; height: 58px; padding: 0 17px; }
-  .mobile-brand { display: flex; align-items: center; gap: 8px; }
-  .mobile-brand .brand-mark { width: 31px; height: 31px; border-radius: 10px; }
-  .mobile-brand .brand-mark .icon { width: 17px; height: 17px; }
-  .mobile-brand .brand-name { display: block; font-size: 19px; }
+  .main-column { margin-left: 0; overflow-x: clip; padding-bottom: calc(67px + env(safe-area-inset-bottom)); }
+  .topbar { position: sticky; height: 58px; padding: 0 14px; gap: 8px; }
+  .mobile-brand { display: flex; align-items: center; gap: 7px; min-width: 0; flex-shrink: 0; }
+  .mobile-brand .brand-mark { width: 30px; height: 30px; border-radius: 9px; }
+  .mobile-brand .brand-mark .icon { width: 16px; height: 16px; }
+  .mobile-brand .brand-name { display: block; font-size: 18px; }
   .breadcrumb { display: none; }
-  .topbar-actions { gap: 9px; }
-  .live-pill { padding: 6px 8px; font-size: 8px; }
-  .profile-button { width: 31px; height: 31px; font-size: 10px; }
+  .topbar-actions { gap: 8px; min-width: 0; flex-shrink: 0; }
+  .live-pill { padding: 5px 9px; font-size: 10px; gap: 5px; }
+  .profile-button { width: auto; min-width: max-content; height: 32px; padding: 0 12px; font-size: 12px; white-space: nowrap; flex-shrink: 0; }
   .mobile-role-toggle { display: inline-flex; min-height: 29px; align-items: center; padding: 0 8px; border: 1px solid #dfe9df; border-radius: 8px; background: white; color: var(--green); cursor: pointer; font-size: 8px; font-weight: 700; }
   .page-content { padding: 22px 16px 30px; }
   .page-heading { align-items: flex-start; margin-bottom: 18px; }
@@ -133,9 +133,11 @@
   .contribution-section { padding: 15px; }
   .contribution-section .route-pill { display: none; }
   .contribution-options { grid-template-columns: 1fr; gap: 8px; }
-  .wallet-amount-row { align-items: stretch; flex-direction: column; }
-  .wallet-amount-row .button { width: 100%; }
-  .wallet-transaction { align-items: flex-start; flex-direction: column; }
+  .wallet-amount-row { align-items: stretch; flex-direction: column; gap: 10px; }
+  .wallet-amount-row input, .wallet-amount-row .form-control { width: 100% !important; flex: none; min-height: 44px; padding: 0 12px; font-size: 14px; border-radius: 9px !important; }
+  .wallet-amount-row .button { width: 100%; min-height: 42px; font-size: 13px; border-radius: 9px !important; }
+  .wallet-transaction { align-items: flex-start; flex-direction: column; gap: 10px; }
+  .wallet-transaction .button { width: 100%; }
   .contribution-option { grid-template-columns: 1fr auto; align-items: center; gap: 4px 10px; padding: 11px; }
   .contribution-option span { grid-column: 1; }
   .contribution-option b { grid-column: 2; grid-row: 1 / span 2; font-size: 13px; }
@@ -209,4 +211,13 @@
   .sandbox-footnote { align-items: flex-start; line-height: 1.5; }
   .toast-region { right: 12px; bottom: calc(78px + env(safe-area-inset-bottom)); left: 12px; }
   .toast { min-width: 0; width: fit-content; }
+}
+
+/* Smooth moving vehicle markers on Leaflet map */
+.vehicle-moving-marker-wrapper {
+  transition: transform 0.9s linear !important;
+}
+@keyframes pulse-marker {
+  0% { transform: scale(0.9); opacity: 1; }
+  100% { transform: scale(1.6); opacity: 0; }
 }

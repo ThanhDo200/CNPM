@@ -3,7 +3,9 @@ import { acceptTelemetry } from "../services/telemetry.service.js";
 import {
   acceptChargingTelemetry,
   acceptOwnedVehicleTelemetry,
+  resumeChargingSessions,
 } from "../services/charging.service.js";
+import { completeDispatch } from "../services/business.service.js";
 import { setMqttClient } from "./mqtt.transport.js";
 
 export function startMqttClient() {
@@ -18,13 +20,41 @@ export function startMqttClient() {
       "hubly/telemetry/+",
       "hubly/owned-telemetry/+",
       "hubly/charging/telemetry/+",
+      "hubly/dispatch/arrived",
     ], { qos: 1 }, (error) => {
-      if (error) process.stderr.write(`MQTT subscribe error: ${error.message}\n`);
+      if (error) {
+        process.stderr.write(`MQTT subscribe error: ${error.message}\n`);
+        return;
+      }
+      resumeChargingSessions().catch((err) => {
+        process.stderr.write(`Charging session resume on MQTT connect failed: ${err.message}\n`);
+      });
     });
   });
 
   client.on("message", (topic, message) => {
-    const topicParts = topic.toString().split("/");
+    const topicStr = topic.toString();
+
+    // Xử lý sự kiện hoàn tất lộ trình di chuyển điều phối từ simulator
+    if (topicStr === "hubly/dispatch/arrived") {
+      try {
+        const payload = JSON.parse(message.toString());
+        if (payload?.dispatchId) {
+          completeDispatch(payload.dispatchId)
+            .then(() => {
+              process.stdout.write(`Auto-completed dispatch ${payload.dispatchId} upon simulated arrival.\n`);
+            })
+            .catch((err) => {
+              process.stderr.write(`Failed to auto-complete dispatch: ${err.message}\n`);
+            });
+        }
+      } catch (err) {
+        process.stderr.write(`Malformed dispatch arrival payload: ${err.message}\n`);
+      }
+      return;
+    }
+
+    const topicParts = topicStr.split("/");
     const topicType = topicParts[1];
     const id = topicParts.at(-1);
     try {

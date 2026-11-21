@@ -24,6 +24,7 @@ import {
   endTrip,
   getDispatches,
   getIncidents,
+  getOperatorVehicles,
   postDispatch,
   rejectDispatchRequest,
   reportIncident,
@@ -129,6 +130,7 @@ app.get("/api/wallet/transactions", requireAuth, walletHistory);
 app.post("/api/incidents", requireAuth, reportIncident);
 app.get("/api/operator/incidents", requireAuth, requireOperator, getIncidents);
 app.patch("/api/operator/incidents/:id", requireAuth, requireOperator, setIncidentStatus);
+app.get("/api/operator/vehicles", requireAuth, requireOperator, getOperatorVehicles);
 app.get("/api/operator/dispatches", requireAuth, requireOperator, getDispatches);
 app.post("/api/operator/dispatches", requireAuth, requireOperator, postDispatch);
 app.post("/api/operator/dispatches/:id/approve", requireAuth, requireOperator, approveDispatchRequest);
