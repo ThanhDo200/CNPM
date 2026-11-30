@@ -1,4 +1,4 @@
-const CACHE_NAME = "hubly-static-v22";
+const CACHE_NAME = "hubly-static-v23";
 const APP_SHELL = [
   "/",
   "/index.html",

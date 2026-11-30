@@ -255,6 +255,9 @@ CREATE TABLE IF NOT EXISTS dispatch_orders (
 ALTER TABLE dispatch_orders
   ADD COLUMN IF NOT EXISTS destination_slots_held integer NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS rejection_reason text;
+ALTER TABLE dispatch_orders DROP CONSTRAINT IF EXISTS dispatch_orders_quantity_check;
+ALTER TABLE dispatch_orders ADD CONSTRAINT dispatch_orders_quantity_check
+  CHECK (quantity BETWEEN 1 AND 34);
 
 CREATE TABLE IF NOT EXISTS dispatch_vehicles (
   dispatch_id uuid NOT NULL REFERENCES dispatch_orders(id),

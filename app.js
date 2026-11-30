@@ -640,7 +640,7 @@ async function refreshOperatorData(fullRender = true) {
   updateOperatorIncidentBadge(state);
 
   if (dispatchChanged && !fullRender) {
-    refreshHubs().catch(() => {});
+    await refreshHubs().catch(() => {});
   }
 
   if (activePage() === "overview") {
@@ -823,10 +823,12 @@ app.addEventListener("change", (event) => {
   }
   if (event.target.id === "dispatch-source") {
     state.dispatchSourceId = event.target.value;
+    state.dispatchQuantity = undefined;
     if (state.dispatchDestinationId === state.dispatchSourceId) state.dispatchDestinationId = "";
     render();
   } else if (event.target.id === "dispatch-destination") {
     state.dispatchDestinationId = event.target.value;
+    state.dispatchQuantity = undefined;
     render();
   } else if (event.target.id === "student-route-destination") {
     state.routeDestinationHubId = event.target.value;

@@ -1,4 +1,4 @@
-import { hubCapacity, statusForHub } from "/shared/ui/hub-card.js";
+import { hubCapacity, statusForHub, findBestDispatchPlan } from "/shared/ui/hub-card.js";
 import { showToast } from "/shared/services/state.service.js";
 
 export const SCENARIOS = [
@@ -484,19 +484,25 @@ function addSandboxLog(message, level = "info") {
 }
 
 export function cloneLiveHubsToSandbox(liveHubs) {
-  sandboxRuntime.hubs = (liveHubs || []).map((hub) => ({
-    id: hub.id,
-    name: hub.name,
-    area: hub.area,
-    latitude: Number(hub.latitude || 10.878),
-    longitude: Number(hub.longitude || 106.800),
-    bikes: Number(hub.bikes ?? 8),
-    totalBikes: Number(hub.totalBikes ?? hub.bikes ?? 8),
-    parking: Number(hub.parking ?? 8),
-    chargers: Number(hub.chargers ?? 4),
-    tone: hub.tone || "mint",
-    beforeCapacity: hubCapacity(hub),
-  }));
+  sandboxRuntime.hubs = (liveHubs || []).map((hub) => {
+    const baseTotal = Number(hub.stationedBikes ?? hub.totalBikes ?? hub.bikes ?? 8);
+    const baseReady = Math.min(baseTotal, Number(hub.dispatchBikes ?? hub.bikes ?? 8));
+    const cloned = {
+      id: hub.id,
+      name: hub.name,
+      area: hub.area,
+      latitude: Number(hub.latitude || 10.878),
+      longitude: Number(hub.longitude || 106.800),
+      bikes: baseReady,
+      totalBikes: baseTotal,
+      parking: Number(hub.parking ?? 8),
+      chargers: Number(hub.chargers ?? 4),
+      tone: hub.tone || "mint",
+      beforeCapacity: 0,
+    };
+    cloned.beforeCapacity = hubCapacity(cloned);
+    return cloned;
+  });
   if (sandboxRuntime.roadGraph) {
     for (const hub of sandboxRuntime.hubs) {
       sandboxRuntime.hubNodeMap.set(
@@ -888,109 +894,103 @@ export function runIsolatedSandboxSimulation(scenarioId, liveHubs) {
   };
 }
 
-export function recalculateSandboxRecommendation() {
-  const hubs = sandboxRuntime.hubs;
-  if (hubs.length < 2) return;
-
-  // Đếm số xe điều phối ảo đang trên đường đến từng Hub để tránh đề xuất chồng chéo khi xe sắp tới
-  const incomingByHub = new Map();
+function computeSandboxHubMetrics() {
+  const incomingDispatchByHub = new Map();
   for (const dispatch of sandboxRuntime.activeDispatches) {
     if (dispatch.status !== "in_transit") continue;
     const remaining = dispatch.vehicles.filter((v) => v.status === "in_transit").length;
     if (remaining > 0) {
-      incomingByHub.set(
+      incomingDispatchByHub.set(
         dispatch.destinationHubId,
-        (incomingByHub.get(dispatch.destinationHubId) || 0) + remaining,
+        (incomingDispatchByHub.get(dispatch.destinationHubId) || 0) + remaining,
       );
     }
   }
 
-  const ranked = hubs
-    .map((h) => {
-      const incoming = incomingByHub.get(h.id) || 0;
-      const effectiveVehicles = (h.totalBikes ?? h.bikes ?? 0) + incoming;
-      const freeParking = h.parking ?? 0;
-      const totalSlots = effectiveVehicles + freeParking + (h.chargers ?? 0);
-      const cap = totalSlots > 0 ? Math.round((effectiveVehicles / totalSlots) * 100) : 0;
-      const availableVehicles = h.bikes ?? 0;
-      return {
-        ...h,
-        cap,
-        incoming,
-        totalSlots: Math.max(1, totalSlots),
-        currentVehicles: effectiveVehicles,
-        freeParking,
-        availableVehicles,
-      };
-    })
-    .sort((a, b) => b.cap - a.cap);
+  const incomingRentalByHub = new Map();
+  const unheldRentalByHub = new Map();
+  const unheldPersonalByHub = new Map();
 
-  // Nhận diện Hub quá tải (>80%) và Hub thiếu xe (<20%) theo đặc tả NIFR-06
+  for (const entity of sandboxRuntime.entities) {
+    if (!entity.targetHubId) continue;
+    const activeOnRoad = ["moving", "low_battery", "broken"].includes(entity.status);
+    if (!activeOnRoad) continue;
+
+    if (entity.kind === "rental" && entity.phase === "riding_to_dest") {
+      incomingRentalByHub.set(
+        entity.targetHubId,
+        (incomingRentalByHub.get(entity.targetHubId) || 0) + 1,
+      );
+      if (!entity.destinationSlotHeld && entity.status !== "low_battery") {
+        unheldRentalByHub.set(
+          entity.targetHubId,
+          (unheldRentalByHub.get(entity.targetHubId) || 0) + 1,
+        );
+      }
+    } else if (entity.kind === "parking" && !entity.destinationSlotHeld) {
+      unheldPersonalByHub.set(
+        entity.targetHubId,
+        (unheldPersonalByHub.get(entity.targetHubId) || 0) + 1,
+      );
+    }
+  }
+
+  const byHubId = new Map();
+  const list = sandboxRuntime.hubs.map((h) => {
+    const incomingDispatch = incomingDispatchByHub.get(h.id) || 0;
+    const incomingRental = incomingRentalByHub.get(h.id) || 0;
+    const incoming = incomingDispatch + incomingRental;
+    const unheldRental = unheldRentalByHub.get(h.id) || 0;
+    const unheldIncomingPersonal = unheldPersonalByHub.get(h.id) || 0;
+
+    const effectiveBikes = Math.max(0, Number(h.totalBikes ?? h.bikes ?? 0)) + incoming;
+    const effectiveParking = Math.max(0, Number(h.parking ?? 0) - unheldRental);
+    const chargers = Math.max(0, Number(h.chargers ?? 0));
+    const projectedParkingAfterPersonal = Math.max(0, effectiveParking - unheldIncomingPersonal);
+    const totalSlots = Math.max(1, effectiveBikes + projectedParkingAfterPersonal + chargers);
+    const cap = Math.round((effectiveBikes / totalSlots) * 100);
+
+    const view = {
+      ...h,
+      bikes: Math.max(0, Number(h.bikes ?? 0)),
+      dispatchBikes: Math.max(0, Number(h.bikes ?? 0)),
+      totalBikes: effectiveBikes,
+      parking: effectiveParking,
+      chargers,
+      incoming,
+      incomingDispatch,
+      incomingRental,
+      unheldIncomingPersonal,
+      totalSlots,
+      currentVehicles: effectiveBikes,
+      freeParking: projectedParkingAfterPersonal,
+      availableVehicles: Math.max(0, Number(h.bikes ?? 0)),
+      cap,
+    };
+    byHubId.set(h.id, view);
+    return view;
+  });
+
+  return { list, byHubId };
+}
+
+export function recalculateSandboxRecommendation() {
+  const hubs = sandboxRuntime.hubs;
+  if (hubs.length < 2) return;
+
+  const { list: metrics } = computeSandboxHubMetrics();
+  const ranked = metrics.slice().sort((a, b) => b.cap - a.cap);
+
   const overloadedHubs = ranked.filter((h) => h.cap > 80);
   const underloadedHubs = ranked.filter((h) => h.cap < 20);
   const hasImbalance = overloadedHubs.length > 0 || underloadedHubs.length > 0;
 
-  let source = null;
-  let dest = null;
-  let safeQuantity = 0;
-
-  if (overloadedHubs.length > 0) {
-    source = overloadedHubs[0];
-    dest = underloadedHubs.filter((h) => h.freeParking > 0)[0]
-      || ranked.filter((h) => h.id !== source.id && h.cap < 60 && h.freeParking > 0).sort((a, b) => a.cap - b.cap)[0]
-      || ranked.filter((h) => h.id !== source.id && h.freeParking > 0).sort((a, b) => a.cap - b.cap)[0];
-  } else if (underloadedHubs.length > 0) {
-    dest = underloadedHubs[underloadedHubs.length - 1];
-    const donors = ranked.filter((h) => h.id !== dest.id && h.availableVehicles > 0 && Math.floor(h.currentVehicles - 0.40 * h.totalSlots) > 0);
-    if (donors.length > 0) {
-      source = donors[0];
-    }
-  } else {
-    // Khi mạng lưới chưa có Hub chạm ngưỡng báo động 80%/20%, kiểm tra chênh lệch tải để đưa ra đề xuất điều phối ảo tối ưu dải 40%-60%
-    const highest = ranked[0];
-    const lowest = ranked[ranked.length - 1];
-    if (highest && lowest && highest.id !== lowest.id && (highest.cap - lowest.cap) >= 20 && highest.availableVehicles > 0 && lowest.freeParking > 0) {
-      source = highest;
-      dest = lowest;
-    }
-  }
-
-  if (source && dest && source.id !== dest.id) {
-    const kSource50 = Math.max(0, Math.round(source.currentVehicles - 0.50 * source.totalSlots));
-    const kDest50 = Math.max(0, Math.round(0.50 * dest.totalSlots - dest.currentVehicles));
-    const targetK = source.cap > 80 && dest.cap < 20
-      ? Math.max(1, Math.round((kSource50 + kDest50) / 2))
-      : Math.max(1, source.cap > 80 ? kSource50 : (kDest50 || kSource50 || 1));
-
-    const maxSafeFromSource = Math.max(0, Math.floor(source.currentVehicles - 0.40 * source.totalSlots));
-    const maxSafeToDest = Math.max(0, Math.floor(0.60 * dest.totalSlots - dest.currentVehicles));
-    const maxAvailSource = Math.max(0, source.availableVehicles);
-    const maxSpaceDest = Math.max(0, dest.freeParking);
-
-    // Khi Hub nguồn quá tải > 80%, cho phép điều chuyển tối thiểu 1 xe kể cả khi Hub đích chạm ngưỡng 60%
-    const allowedDestCap = source.cap > 80 ? Math.max(1, maxSafeToDest) : maxSafeToDest;
-
-    safeQuantity = Math.max(
-      0,
-      Math.min(
-        12,
-        targetK,
-        maxSafeFromSource,
-        maxAvailSource,
-        maxSpaceDest,
-        allowedDestCap,
-      ),
-    );
-  }
-
-  if (!source || !dest) {
-    source = ranked[0];
-    dest = ranked[ranked.length - 1];
-    safeQuantity = 0;
-  }
-
-  const predSourceCap = Math.round(((source.currentVehicles - safeQuantity) / source.totalSlots) * 100);
-  const predDestCap = Math.round(((dest.currentVehicles + safeQuantity) / dest.totalSlots) * 100);
+  const plan = findBestDispatchPlan(metrics, { allowPreventive: true });
+  const source = plan?.source || overloadedHubs[0] || ranked[0];
+  const dest = plan?.dest || underloadedHubs[underloadedHubs.length - 1] || ranked[ranked.length - 1];
+  const safeQuantity = plan?.quantity || 0;
+  const predSourceCap = plan ? plan.afterSourcePct : source.cap;
+  const predDestCap = plan ? plan.afterDestPct : dest.cap;
 
   const brokenRoadCount = sandboxRuntime.entities.filter((e) => e.status === "broken_midroute" || e.status === "out_of_battery").length;
   const brokenHubCount = sandboxRuntime.entities.filter((e) => e.status === "broken").length;
@@ -998,33 +998,33 @@ export function recalculateSandboxRecommendation() {
 
   let reason = "";
   if (hasImbalance && safeQuantity > 0) {
-    const targetRangeText = (predSourceCap >= 40 && predSourceCap <= 60 && predDestCap >= 40 && predDestCap <= 60)
-      ? "đưa cả 2 về dải an toàn 40%–60%"
-      : `nâng tỷ lệ phục vụ của ${dest.name} lên ~${predDestCap}% và giữ ${source.name} an toàn ở ~${predSourceCap}%`;
+    const targetRangeText = (predSourceCap >= 20 && predSourceCap <= 80 && predDestCap >= 20 && predDestCap <= 80)
+      ? "đưa cả 2 Hub về thẳng vùng cân bằng Xanh ngay trong 1 lần điều phối"
+      : `đưa ${source.name} về ~${predSourceCap}% và ${dest.name} về ~${predDestCap}%`;
 
     if (source.cap > 80 && dest.cap < 20) {
-      reason = `Mất cân bằng tải: ${source.name} quá tải (${source.cap}% > 80%) và ${dest.name} thiếu xe (${dest.cap}% < 20%). Điều chuyển ${safeQuantity} xe sẽ đưa ${source.name} về ~${predSourceCap}% và ${dest.name} về ~${predDestCap}% (${targetRangeText}).`;
+      reason = `Mất cân bằng tải: ${source.name} quá tải (${source.cap}% > 80%) và ${dest.name} thiếu xe (${dest.cap}% < 20%). Điều chuyển ${safeQuantity} xe sẽ đưa ${source.name} về ~${predSourceCap}% và ${dest.name} về ~${predDestCap}% (${targetRangeText}, đã tính cả xe đang trên đường đến).`;
     } else if (source.cap > 80) {
-      reason = `Giảm tải quá hạn: ${source.name} đạt tỷ lệ lấp đầy ${source.cap}% (> 80%). Điều chuyển ${safeQuantity} xe sang ${dest.name} (${dest.cap}%) để đưa ${source.name} về mức an toàn ~${predSourceCap}%.`;
+      reason = `Giảm tải dứt điểm: ${source.name} đạt tỷ lệ lấp đầy ${source.cap}% (> 80%). Điều chuyển ${safeQuantity} xe sang ${dest.name} (${dest.cap}%) sẽ đưa ${source.name} về mức Xanh ~${predSourceCap}% và giữ ${dest.name} an toàn ở ~${predDestCap}% (đã tính xe đang chạy tới).`;
     } else if (dest.cap < 20) {
-      reason = `Bổ sung thiếu hụt: ${dest.name} đang thiếu hụt phương tiện (${dest.cap}% < 20%). Chi viện ${safeQuantity} xe từ ${source.name} (hiện có ${source.cap}% xe) sẽ nâng công suất ${dest.name} lên ~${predDestCap}% mà vẫn bảo toàn ngưỡng an toàn cho ${source.name} (~${predSourceCap}%).`;
+      reason = `Bổ sung thiếu hụt: ${dest.name} đang thiếu phương tiện (${dest.cap}% < 20%). Chi viện ${safeQuantity} xe từ ${source.name} (${source.cap}%) sẽ nâng ${dest.name} lên mức Xanh ~${predDestCap}% mà vẫn giữ ${source.name} ổn định ở ~${predSourceCap}%.`;
     } else {
       reason = `Điều phối cân bằng: Điều chuyển ${safeQuantity} xe từ ${source.name} (${source.cap}%) sang ${dest.name} (${dest.cap}%) (${targetRangeText}).`;
     }
   } else if (!hasImbalance && safeQuantity > 0) {
-    reason = `Cân bằng tải dự phòng: ${source.name} (${source.cap}%) và ${dest.name} (${dest.cap}%) có chênh lệch tải (${source.cap - dest.cap}%). Điều chuyển ${safeQuantity} xe trong Sandbox sẽ đưa ${source.name} về ~${predSourceCap}% và ${dest.name} về ~${predDestCap}% (đưa cả 2 về dải tối ưu quanh 50%).`;
+    reason = `Cân bằng tải dự phòng: ${source.name} (${source.cap}%) và ${dest.name} (${dest.cap}%) có chênh lệch tải (${source.cap - dest.cap}%). Điều chuyển ${safeQuantity} xe trong Sandbox sẽ đưa ${source.name} về ~${predSourceCap}% và ${dest.name} về ~${predDestCap}% (đã tính xe đang trên đường đến).`;
   } else if (hasImbalance && safeQuantity === 0) {
     const starved = underloadedHubs[0];
     const overloaded = overloadedHubs[0];
     if (starved && !overloaded) {
-      reason = `Cảnh báo: ${starved.name} đang thiếu hụt phương tiện (${starved.cap}% < 20%), tuy nhiên các Hub còn lại không có đủ xe dư dôi để điều chuyển mà vẫn bảo toàn ngưỡng an toàn 40%. Đề xuất bổ sung phương tiện từ đội xe dự phòng.`;
+      reason = `Cảnh báo: ${starved.name} đang thiếu phương tiện (${starved.cap}% < 20%), tuy nhiên các Hub còn lại không có đủ xe dư để chi viện mà vẫn giữ trên ngưỡng Xanh (> 20%).`;
     } else if (overloaded && !starved) {
-      reason = `Cảnh báo: ${overloaded.name} đang quá tải (${overloaded.cap}% > 80%), tuy nhiên các Hub lân cận hiện không còn ô đỗ trống để tiếp nhận điều chuyển. Đề xuất mở rộng ô đỗ giải tỏa.`;
+      reason = `Cảnh báo: ${overloaded.name} đang quá tải (${overloaded.cap}% > 80%), tuy nhiên các Hub lân cận (sau khi cộng cả lượng xe đang trên đường chạy tới) hiện không còn đủ ô trống an toàn (≤ 80%) để tiếp nhận.`;
     } else {
-      reason = `Cảnh báo mất cân bằng mạng lưới, nhưng các giới hạn ô đỗ và lượng xe khả dụng chưa cho phép tạo chuyến điều chuyển an toàn.`;
+      reason = `Cảnh báo mất cân bằng mạng lưới, nhưng số lượng ô đỗ trống và lượng xe khả dụng hiện chưa đủ điều kiện điều chuyển an toàn.`;
     }
   } else {
-    reason = `Mạng lưới ổn định: Các Hub đang vận hành trong ngưỡng an toàn (20%–80%). Không phát sinh nhu cầu điều chuyển khẩn cấp.`;
+    reason = `Mạng lưới ổn định: Tất cả các Hub (kể cả lượng xe đang trên đường chạy đến) đều đang vận hành trong vùng Xanh an toàn (20%–80%).`;
   }
 
   if (brokenRoadCount > 0) {
@@ -1051,7 +1051,6 @@ export function recalculateSandboxRecommendation() {
     reason,
   };
 
-  // Thông báo toast đề xuất điều phối khi phát hiện có mất cân bằng và có phương án khả thi
   if (hasImbalance && safeQuantity > 0) {
     const alertKey = `${source.id}:${source.cap}->${dest.id}:${dest.cap}:${safeQuantity}`;
     const now = Date.now();
@@ -2020,9 +2019,12 @@ export function syncSandboxLayersAndDOM() {
       }).bindTooltip(`Vùng thả: ${zone.count} tài khoản (bám trên các trục đường trong R=${zone.radiusMeters}m)`).addTo(zoneLayerGroup);
     }
 
+    const { byHubId: hubMetricsMap } = computeSandboxHubMetrics();
     hubLayerGroup.clearLayers();
     for (const hub of sandboxRuntime.hubs) {
-      const cap = hubCapacity(hub);
+      const m = hubMetricsMap.get(hub.id);
+      const cap = m ? m.cap : hubCapacity(hub);
+      const incoming = m ? m.incoming : 0;
       const color = cap > 80 ? "#dc2626" : cap < 20 ? "#d97706" : "#10b981";
       leaflet.circle([hub.latitude, hub.longitude], {
         radius: 95,
@@ -2040,7 +2042,7 @@ export function syncSandboxLayersAndDOM() {
         fillOpacity: 1,
       });
       marker.bindPopup(
-        `<strong>${escapeHtml(hub.name)}</strong><br>Mức lấp đầy: <b>${cap}%</b><br>${hub.bikes} xe sẵn sàng · ${hub.parking} ô đỗ · ${hub.chargers} trụ sạc`,
+        `<strong>${escapeHtml(hub.name)}</strong><br>Mức lấp đầy: <b>${cap}%</b>${incoming > 0 ? ` <small>(gồm +${incoming} xe đang đến)</small>` : ""}<br>${hub.bikes} xe sẵn sàng · ${hub.parking} ô đỗ · ${hub.chargers} trụ sạc`,
       );
       marker.addTo(hubLayerGroup);
     }
@@ -2183,16 +2185,22 @@ function updateSandboxDOMPanels() {
 
   const hubsPanel = document.getElementById("sandbox-hubs-live");
   if (hubsPanel) {
+    const { byHubId: hubMetricsMap } = computeSandboxHubMetrics();
     hubsPanel.innerHTML = sandboxRuntime.hubs.map((hub) => {
-      const cap = hubCapacity(hub);
-      const st = statusForHub(hub);
-      const incoming = incomingByHub.get(hub.id) || 0;
+      const m = hubMetricsMap.get(hub.id);
+      const cap = m ? m.cap : hubCapacity(hub);
+      const st = cap > 80
+        ? { text: "Dư xe", className: "status-red" }
+        : cap < 20
+          ? { text: "Thiếu xe", className: "status-amber" }
+          : { text: "Ổn định", className: "status-green" };
+      const incoming = m ? m.incoming : (incomingByHub.get(hub.id) || 0);
       return `
         <div class="sim-hub-card">
           <div class="sim-hub-head">
             <div>
               <b>${escapeHtml(hub.name)}${incoming > 0 ? `<span class="sim-incoming-badge">🚚 +${incoming} đang đến</span>` : ""}</b>
-              <small>Trước mô phỏng: ${hub.beforeCapacity}% → Hiện tại: <strong>${cap}%</strong></small>
+              <small>Trước mô phỏng: ${hub.beforeCapacity}% → Hiện tại: <strong>${cap}%</strong>${incoming > 0 ? " (gồm xe đang đến)" : ""}</small>
             </div>
             <span class="status-tag ${st.className}"><i></i>${st.text} · ${cap}%</span>
           </div>

@@ -40,7 +40,7 @@ const incidentSchema = z.object({
 const dispatchSchema = z.object({
   sourceHubId: z.string().min(1).max(40),
   destinationHubId: z.string().min(1).max(40),
-  quantity: z.number().int().min(1).max(12),
+  quantity: z.number().int().min(1).max(34),
   autoApprove: z.boolean().optional(),
 });
 const rejectDispatchSchema = z.object({

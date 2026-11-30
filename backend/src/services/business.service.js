@@ -33,39 +33,185 @@ export function calculateHubUtilization({ totalVehicles = 0, freeParking = 0, fr
   return Math.round((vehicles / totalSlots) * 100);
 }
 
-export function calculateBalancedDispatch(sourceHub, destinationHub) {
-  const sourceTotalSlots = (sourceHub.totalVehicles ?? 0) + (sourceHub.freeParking ?? 0) + (sourceHub.freeChargers ?? 0);
-  const destTotalSlots = (destinationHub.totalVehicles ?? 0) + (destinationHub.freeParking ?? 0) + (destinationHub.freeChargers ?? 0);
+export function calculateBalancedDispatch(sourceHub, destinationHub, options = {}) {
+  const allowPreventive = Boolean(options.allowPreventive);
+  const sourceVehicles = Math.max(0, Number(sourceHub.totalVehicles) || 0);
+  const sourceParking = Math.max(0, Number(sourceHub.freeParking) || 0);
+  const sourceChargers = Math.max(0, Number(sourceHub.freeChargers) || 0);
+  const sourceUnheldPersonal = Math.max(0, Number(sourceHub.unheldIncomingPersonal) || 0);
+  const sourceTotalSlots = sourceVehicles + sourceParking + sourceChargers;
+
+  const destVehicles = Math.max(0, Number(destinationHub.totalVehicles) || 0);
+  const destParking = Math.max(0, Number(destinationHub.freeParking) || 0);
+  const destChargers = Math.max(0, Number(destinationHub.freeChargers) || 0);
+  const destUnheldPersonal = Math.max(0, Number(destinationHub.unheldIncomingPersonal) || 0);
+  const destTotalSlots = destVehicles + destParking + destChargers;
+
   if (sourceTotalSlots <= 0 || destTotalSlots <= 0) return 0;
 
-  const sourceRatio = sourceHub.totalVehicles / sourceTotalSlots;
-  const destRatio = destinationHub.totalVehicles / destTotalSlots;
-  if (sourceRatio <= 0.8 && destRatio >= 0.2) return 0;
+  const postSourceSlots = (q) => (
+    (sourceVehicles - q)
+    + Math.max(0, sourceParking + q - sourceUnheldPersonal)
+    + sourceChargers
+  );
+  const postSourcePct = (q) => {
+    const slots = postSourceSlots(q);
+    return slots > 0 ? Math.round(((sourceVehicles - q) / slots) * 100) : 0;
+  };
 
-  const kSource50 = Math.max(1, Math.round(sourceHub.totalVehicles - 0.50 * sourceTotalSlots));
-  const kDest50 = Math.max(1, Math.round(0.50 * destTotalSlots - destinationHub.totalVehicles));
+  const effectiveDestParking = Math.max(0, destParking - destUnheldPersonal);
+  const effectiveDestSlots = destVehicles + effectiveDestParking + destChargers;
+  if (effectiveDestSlots <= 0) return 0;
+  const postDestPct = (q) => Math.round(((destVehicles + q) / effectiveDestSlots) * 100);
 
-  let targetK = kSource50;
-  if (sourceRatio > 0.8 && destRatio < 0.2) {
-    targetK = Math.round((kSource50 + kDest50) / 2);
-  } else if (destRatio < 0.2) {
-    targetK = kDest50;
+  const sourcePct = postSourcePct(0);
+  const destPct = postDestPct(0);
+  const sourceIsRed = sourcePct > 80;
+  const destIsAmber = destPct < 20;
+
+  if (!sourceIsRed && !destIsAmber && !allowPreventive) return 0;
+  if (!sourceIsRed && !destIsAmber && (sourcePct - destPct) < 20) return 0;
+
+  const availableAtSource = Math.max(
+    0,
+    Number(sourceHub.dispatchableVehicles ?? sourceHub.availableVehicles ?? Math.max(0, sourceVehicles - 1)) || 0,
+  );
+  const physicalMax = Math.min(34, availableAtSource, effectiveDestParking);
+  if (physicalMax < 1) return 0;
+
+  let minToExitRed = 0;
+  if (sourceIsRed) {
+    minToExitRed = sourceVehicles;
+    for (let q = 1; q <= sourceVehicles; q += 1) {
+      if (postSourcePct(q) <= 80) {
+        minToExitRed = q;
+        break;
+      }
+    }
+  }
+  let minToExitAmber = 0;
+  if (destIsAmber) {
+    minToExitAmber = effectiveDestSlots;
+    for (let q = 1; q <= effectiveDestSlots; q += 1) {
+      if (postDestPct(q) >= 20) {
+        minToExitAmber = q;
+        break;
+      }
+    }
+  }
+  const minToClearAlert = Math.max(minToExitRed, minToExitAmber);
+
+  let maxKeepSourceGreen = 0;
+  for (let q = 1; q <= physicalMax; q += 1) {
+    if (postSourcePct(q) >= 22) maxKeepSourceGreen = q;
+    else break;
+  }
+  let maxKeepDestGreen = 0;
+  for (let q = 1; q <= physicalMax; q += 1) {
+    if (postDestPct(q) <= 78) maxKeepDestGreen = q;
+    else break;
+  }
+  if ((sourceIsRed || destIsAmber) && maxKeepDestGreen < minToClearAlert) {
+    for (let q = maxKeepDestGreen + 1; q <= physicalMax; q += 1) {
+      if (postDestPct(q) <= 80) maxKeepDestGreen = q;
+      else break;
+    }
   }
 
-  const maxSafeFromSource = Math.floor(sourceHub.totalVehicles - 0.40 * sourceTotalSlots);
-  const maxSafeToDest = Math.floor(0.60 * destTotalSlots - destinationHub.totalVehicles);
-  const availableAtSource = sourceHub.availableVehicles ?? Math.max(0, sourceHub.totalVehicles - 1);
-  const spaceAtDest = destinationHub.freeParking ?? 12;
+  const hardGreenMax = Math.min(physicalMax, maxKeepSourceGreen, maxKeepDestGreen);
+  if (hardGreenMax < 1) return 0;
 
-  const maxTransferable = Math.min(
-    12,
-    targetK,
-    maxSafeFromSource,
-    maxSafeToDest,
-    availableAtSource,
-    spaceAtDest,
+  const baseSourceSlots = Math.max(1, postSourceSlots(0));
+  const equalizeK = Math.max(
+    1,
+    Math.round((sourceVehicles * effectiveDestSlots - destVehicles * baseSourceSlots) / (baseSourceSlots + effectiveDestSlots)),
   );
-  return Math.max(0, maxTransferable);
+  const kSource50 = Math.max(0, Math.round(sourceVehicles - 0.50 * baseSourceSlots));
+  const kDest50 = Math.max(0, Math.round(0.50 * effectiveDestSlots - destVehicles));
+
+  if (!sourceIsRed && !destIsAmber) {
+    const comfortFromSource = Math.max(0, Math.floor(sourceVehicles - 0.40 * baseSourceSlots));
+    const comfortToDest = Math.max(0, Math.floor(0.60 * effectiveDestSlots - destVehicles));
+    const preventiveQty = Math.min(hardGreenMax, comfortFromSource, comfortToDest, equalizeK);
+    return preventiveQty >= 2 ? preventiveQty : 0;
+  }
+
+  let desiredK = equalizeK;
+  if (sourceIsRed && !destIsAmber) {
+    desiredK = Math.max(equalizeK, Math.min(kSource50, maxKeepDestGreen));
+  } else if (destIsAmber && !sourceIsRed) {
+    desiredK = Math.max(equalizeK, Math.min(kDest50, maxKeepSourceGreen));
+  } else {
+    desiredK = Math.max(equalizeK, Math.round((kSource50 + kDest50) / 2));
+  }
+  desiredK = Math.max(desiredK, minToClearAlert);
+
+  const finalQty = Math.min(desiredK, hardGreenMax);
+  if (finalQty === 1 && minToClearAlert > 1) return 0;
+  return Math.max(0, finalQty);
+}
+
+export function selectBestDispatchPlan(hubs, options = {}) {
+  const allowPreventive = Boolean(options.allowPreventive);
+  const candidates = [];
+
+  for (const source of hubs) {
+    for (const dest of hubs) {
+      if (source.id === dest.id) continue;
+      const sourceIsRed = source.utilization > 80;
+      const destIsAmber = dest.utilization < 20;
+      if (!sourceIsRed && !destIsAmber && !allowPreventive) continue;
+
+      const quantity = calculateBalancedDispatch(source, dest, { allowPreventive });
+      if (quantity < 1) continue;
+
+      const sourceSlotsAfter = (source.totalVehicles - quantity)
+        + Math.max(0, (source.freeParking ?? 0) + quantity - (source.unheldIncomingPersonal ?? 0))
+        + (source.freeChargers ?? 0);
+      const destEffParking = Math.max(0, (dest.freeParking ?? 0) - (dest.unheldIncomingPersonal ?? 0));
+      const destSlotsAfter = dest.totalVehicles + destEffParking + (dest.freeChargers ?? 0);
+
+      const afterSourcePct = sourceSlotsAfter > 0
+        ? Math.round(((source.totalVehicles - quantity) / sourceSlotsAfter) * 100)
+        : 0;
+      const afterDestPct = destSlotsAfter > 0
+        ? Math.round(((dest.totalVehicles + quantity) / destSlotsAfter) * 100)
+        : 0;
+
+      const clearsSource = !sourceIsRed || afterSourcePct <= 80;
+      const clearsDest = !destIsAmber || afterDestPct >= 20;
+      const clearsAlert = clearsSource && clearsDest;
+      const fixesDualImbalance = sourceIsRed && destIsAmber && clearsAlert;
+      const severityScore = (sourceIsRed ? source.utilization - 80 : 0) + (destIsAmber ? 20 - dest.utilization : 0);
+      const deviationFrom50 = Math.abs(afterSourcePct - 50) + Math.abs(afterDestPct - 50);
+
+      candidates.push({
+        source,
+        dest,
+        quantity,
+        afterSourcePct,
+        afterDestPct,
+        clearsAlert,
+        fixesDualImbalance,
+        isImbalance: sourceIsRed || destIsAmber,
+        severityScore,
+        deviationFrom50,
+      });
+    }
+  }
+
+  if (!candidates.length) return null;
+
+  candidates.sort((a, b) => (
+    Number(b.isImbalance) - Number(a.isImbalance)
+    || Number(b.fixesDualImbalance) - Number(a.fixesDualImbalance)
+    || Number(b.clearsAlert) - Number(a.clearsAlert)
+    || b.severityScore - a.severityScore
+    || b.quantity - a.quantity
+    || a.deviationFrom50 - b.deviationFrom50
+  ));
+
+  return candidates[0];
 }
 
 function transactionCode(prefix) {
@@ -1316,20 +1462,54 @@ export async function autoProposeDispatches() {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const existingActive = await client.query(
-      "SELECT 1 FROM dispatch_orders WHERE status IN ('proposed', 'approved') LIMIT 1",
+    const activeApproved = await client.query(
+      "SELECT 1 FROM dispatch_orders WHERE status = 'approved' LIMIT 1",
     );
-    if (existingActive.rowCount) {
+    if (activeApproved.rowCount) {
       await client.query("COMMIT");
       return null;
     }
+
+    const existingProposedRes = await client.query(
+      `SELECT id, source_hub_id, destination_hub_id, quantity
+       FROM dispatch_orders WHERE status = 'proposed'
+       ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
+    );
+
     const hubsResult = await client.query(
-      `SELECT h.id, h.name, h.free_parking, h.free_chargers,
-         count(v.id)::int AS total_vehicles,
-         count(v.id) FILTER (WHERE v.status = 'ready' AND v.battery >= 20)::int AS available_vehicles
+      `WITH stationed AS (
+         SELECT hub_id,
+           count(*) FILTER (WHERE status = 'ready' AND battery > 50)::int AS available_vehicles,
+           count(*) FILTER (WHERE status = 'ready' AND battery >= 20)::int AS dispatchable_vehicles,
+           count(*) FILTER (WHERE status NOT IN ('in_use', 'in_transit'))::int AS stationed_vehicles
+         FROM vehicles
+         GROUP BY hub_id
+       ),
+       incoming_dsp AS (
+         SELECT d.destination_hub_id AS hub_id, count(dv.vehicle_id)::int AS cnt
+         FROM dispatch_orders d
+         JOIN dispatch_vehicles dv ON dv.dispatch_id = d.id
+         JOIN vehicles v ON v.id = dv.vehicle_id
+         WHERE d.status = 'approved' AND v.status = 'in_transit'
+         GROUP BY d.destination_hub_id
+       ),
+       incoming_trp AS (
+         SELECT t.destination_hub_id AS hub_id, count(t.id)::int AS cnt
+         FROM trips t
+         JOIN vehicles v ON v.id = t.vehicle_id
+         WHERE t.ended_at IS NULL AND v.status = 'in_use'
+         GROUP BY t.destination_hub_id
+       )
+       SELECT h.id, h.name, h.free_parking, h.free_chargers,
+         COALESCE(s.available_vehicles, 0)::int AS available_vehicles,
+         COALESCE(s.dispatchable_vehicles, 0)::int AS dispatchable_vehicles,
+         COALESCE(s.stationed_vehicles, 0)::int AS stationed_vehicles,
+         (COALESCE(idsp.cnt, 0) + COALESCE(itrp.cnt, 0))::int AS incoming_vehicles,
+         (COALESCE(s.stationed_vehicles, 0) + COALESCE(idsp.cnt, 0) + COALESCE(itrp.cnt, 0))::int AS total_vehicles
        FROM hubs h
-       LEFT JOIN vehicles v ON v.hub_id = h.id
-       GROUP BY h.id`,
+       LEFT JOIN stationed s ON s.hub_id = h.id
+       LEFT JOIN incoming_dsp idsp ON idsp.hub_id = h.id
+       LEFT JOIN incoming_trp itrp ON itrp.hub_id = h.id`,
     );
     const hubs = hubsResult.rows.map((h) => ({
       id: h.id,
@@ -1337,38 +1517,55 @@ export async function autoProposeDispatches() {
       freeParking: h.free_parking,
       freeChargers: h.free_chargers,
       totalVehicles: h.total_vehicles,
+      stationedVehicles: h.stationed_vehicles,
+      incomingVehicles: h.incoming_vehicles,
       availableVehicles: h.available_vehicles,
+      dispatchableVehicles: h.dispatchable_vehicles,
       utilization: calculateHubUtilization({
         totalVehicles: h.total_vehicles,
         freeParking: h.free_parking,
         freeChargers: h.free_chargers,
       }),
     }));
-    const overloaded = hubs.filter((h) => h.utilization > 80 && h.availableVehicles > 0)
-      .sort((a, b) => b.utilization - a.utilization)[0];
-    const underloaded = hubs.filter((h) => h.utilization < 20 && h.freeParking > 0)
-      .sort((a, b) => a.utilization - b.utilization)[0];
 
-    let source = overloaded;
-    let dest = underloaded;
+    const bestPlan = selectBestDispatchPlan(hubs);
 
-    if (source && !dest) {
-      dest = hubs.filter((h) => h.id !== source.id && h.utilization < 60 && h.freeParking > 0)
-        .sort((a, b) => a.utilization - b.utilization)[0];
-    } else if (!source && dest) {
-      source = hubs.filter((h) => h.id !== dest.id && h.utilization > 40 && h.availableVehicles > 0)
-        .sort((a, b) => b.utilization - a.utilization)[0];
-    }
+    if (existingProposedRes.rowCount) {
+      const existing = existingProposedRes.rows[0];
+      const exSource = hubs.find((h) => h.id === existing.source_hub_id);
+      const exDest = hubs.find((h) => h.id === existing.destination_hub_id);
+      const existingInvalid = !exSource || !exDest
+        || existing.quantity > exSource.dispatchableVehicles
+        || existing.quantity > exDest.freeParking;
+      const existingDripFeed = existing.quantity === 1 && bestPlan && bestPlan.quantity > 1;
 
-    if (!source || !dest || source.id === dest.id) {
+      if ((existingInvalid || existingDripFeed) && bestPlan) {
+        await client.query(
+          `UPDATE dispatch_orders
+           SET source_hub_id = $2, destination_hub_id = $3, quantity = $4
+           WHERE id = $1 AND status = 'proposed'`,
+          [existing.id, bestPlan.source.id, bestPlan.dest.id, bestPlan.quantity],
+        );
+        await client.query("COMMIT");
+        return existing.id;
+      }
+      if (existingInvalid && !bestPlan) {
+        await client.query(
+          `UPDATE dispatch_orders
+           SET status = 'cancelled', rejection_reason = 'Tự động hủy do trạng thái tồn kho tại Hub đã thay đổi'
+           WHERE id = $1 AND status = 'proposed'`,
+          [existing.id],
+        );
+      }
       await client.query("COMMIT");
       return null;
     }
-    const quantity = calculateBalancedDispatch(source, dest);
-    if (quantity < 1) {
+
+    if (!bestPlan) {
       await client.query("COMMIT");
       return null;
     }
+    const { source, dest, quantity } = bestPlan;
     const operator = await client.query(
       "SELECT id FROM users WHERE role = 'operator' ORDER BY created_at LIMIT 1",
     );
@@ -1426,7 +1623,7 @@ export async function listDispatches() {
 
 export async function createDispatch(operatorId, { sourceHubId, destinationHubId, quantity, autoApprove = true }) {
   if (typeof sourceHubId !== "string" || typeof destinationHubId !== "string"
-    || sourceHubId === destinationHubId || !Number.isInteger(quantity) || quantity < 1 || quantity > 12) {
+    || sourceHubId === destinationHubId || !Number.isInteger(quantity) || quantity < 1 || quantity > 34) {
     const error = new Error("Thông tin điều phối không hợp lệ.");
     error.status = 400;
     throw error;

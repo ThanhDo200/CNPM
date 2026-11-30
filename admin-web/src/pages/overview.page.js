@@ -1,28 +1,32 @@
 import { icon } from "/shared/ui/icons.js";
 import { activeIncidentCount } from "/shared/ui/format.js";
-import { hubCapacity, statusForHub } from "/shared/ui/hub-card.js";
+import { hubCapacity, statusForHub, findBestDispatchPlan } from "/shared/ui/hub-card.js";
 import { renderOperatorRoadMap } from "/shared/ui/road-map.js";
 
 export function renderOperatorOverview(state) {
-  const totalBikes = state.hubs.reduce((sum, hub) => sum + (hub.totalBikes ?? hub.bikes), 0);
-  const totalChargers = state.hubs.reduce((sum, hub) => sum + hub.chargers, 0);
-  const alertCount = state.hubs.filter((hub) => hubCapacity(hub) > 80 || hubCapacity(hub) < 20).length;
-
-  const overloaded = state.hubs.slice().sort((a, b) => hubCapacity(b) - hubCapacity(a))[0] || state.hubs[0];
-  const underloaded = state.hubs.slice().sort((a, b) => hubCapacity(a) - hubCapacity(b))[0] || state.hubs[state.hubs.length - 1];
-  const proposedOrder = (state.dispatches || []).find((d) => d.status === "proposed");
-  const sourceHub = proposedOrder ? (state.hubs.find((h) => h.id === proposedOrder.sourceHubId) || overloaded) : overloaded;
-  const destHub = proposedOrder ? (state.hubs.find((h) => h.id === proposedOrder.destinationHubId) || underloaded) : underloaded;
-  const sourceName = sourceHub?.name || "Ga Metro ĐHQG";
-  const destName = destHub?.name || "Khu dịch vụ trung tâm";
-  const sourceBikes = sourceHub?.bikes ?? 0;
-  const destBikes = destHub?.bikes ?? 0;
-  const hasProposal = Boolean(proposedOrder || alertCount > 0);
-  const transferQty = proposedOrder?.quantity || 6;
-
   const uniqueVehicles = Array.from(
     new Map((state.vehicles || []).map((v) => [v.id, v])).values(),
   );
+  const totalBikes = uniqueVehicles.length
+    || state.hubs.reduce((sum, hub) => sum + (hub.stationedBikes ?? hub.totalBikes ?? hub.bikes), 0);
+  const totalChargers = state.hubs.reduce((sum, hub) => sum + hub.chargers, 0);
+  const alertCount = state.hubs.filter((hub) => hubCapacity(hub) > 80 || hubCapacity(hub) < 20).length;
+
+  const proposedOrder = (state.dispatches || []).find((d) => d.status === "proposed");
+  const fallbackPlan = !proposedOrder ? findBestDispatchPlan(state.hubs) : null;
+  const sourceHub = proposedOrder
+    ? state.hubs.find((h) => h.id === proposedOrder.sourceHubId)
+    : fallbackPlan?.source;
+  const destHub = proposedOrder
+    ? state.hubs.find((h) => h.id === proposedOrder.destinationHubId)
+    : fallbackPlan?.dest;
+  const sourceName = proposedOrder?.sourceName || sourceHub?.name || "Ga Metro ĐHQG";
+  const destName = proposedOrder?.destinationName || destHub?.name || "Khu dịch vụ trung tâm";
+  const sourceBikes = sourceHub?.dispatchBikes ?? sourceHub?.bikes ?? 0;
+  const destBikes = destHub?.totalBikes ?? destHub?.bikes ?? 0;
+  const transferQty = proposedOrder?.quantity ?? fallbackPlan?.quantity ?? 0;
+  const hasProposal = Boolean(proposedOrder || (fallbackPlan && transferQty > 0));
+
   const movingVehicles = uniqueVehicles.filter(
     (v) => v.status === "in_transit" || v.status === "in_use",
   );
@@ -100,16 +104,18 @@ export function renderOperatorOverview(state) {
     <section class="panel-card dispatch-preview mb-4">
       <div class="panel-heading">
         <div><p class="eyebrow">ĐỀ XUẤT ĐIỀU PHỐI TỰ ĐỘNG</p><h2>Cân bằng nguồn xe giữa các Hub</h2></div>
-        <button class="button button-outline" data-action="go" data-page="dispatch">Mở điều phối ${icon("arrow")}</button>
+        ${hasProposal && !proposedOrder
+          ? `<button class="button button-outline" data-action="apply-sandbox-dispatch" data-source="${escapeHtml(sourceHub?.id || "")}" data-destination="${escapeHtml(destHub?.id || "")}" data-quantity="${transferQty}">Mở điều phối ${icon("arrow")}</button>`
+          : `<button class="button button-outline" data-action="go" data-page="dispatch">Mở điều phối ${icon("arrow")}</button>`}
       </div>
       ${hasProposal ? `
         <div class="preview-transfer">
-          <span class="transfer-hub"><i class="hub-dot dot-green"></i><b>${escapeHtml(sourceName)}</b><small>${sourceBikes} xe · nguồn điều chuyển</small></span>
+          <span class="transfer-hub"><i class="hub-dot dot-green"></i><b>${escapeHtml(sourceName)}</b><small>${sourceBikes} xe khả dụng · nguồn điều chuyển</small></span>
           ${icon("shuffle", "transfer-icon")}
-          <span class="transfer-hub"><i class="hub-dot dot-amber"></i><b>${escapeHtml(destName)}</b><small>${destBikes} xe · đích tiếp nhận</small></span>
+          <span class="transfer-hub"><i class="hub-dot dot-amber"></i><b>${escapeHtml(destName)}</b><small>${destBikes} xe (gồm xe đang đến) · đích tiếp nhận</small></span>
           <span class="transfer-amount">${transferQty} xe</span>
         </div>
-      ` : '<div class="p-3 text-center text-muted small">Mạng lưới đang cân bằng an toàn (20%–80%), chưa cần điều phối phương tiện.</div>'}
+      ` : `<div class="p-3 text-center text-muted small">${alertCount ? "Có Hub chạm ngưỡng cảnh báo nhưng các Hub lân cận hiện chưa đủ ô trống an toàn (≤ 80%) để tiếp nhận thêm." : "Mạng lưới đang cân bằng an toàn (20%–80%), chưa cần điều phối phương tiện."}</div>`}
     </section>
 
     <!-- DANH MỤC TOÀN BỘ PHƯƠNG TIỆN CHUNG (34 XE) -->
@@ -154,7 +160,8 @@ export function activityIncidentRow(incident) {
 export function operatorHubRow(hub) {
   const percentage = hubCapacity(hub);
   const status = statusForHub(hub);
-  return `<div class="operator-hub-row"><span class="hub-mini-icon ${hub.tone}">${icon("pin")}</span><div class="operator-hub-name"><b>${escapeHtml(hub.name)}</b><small>${hub.bikes} xe sẵn sàng · ${hub.parking} ô đỗ · ${hub.chargers} trụ sạc</small></div><div class="operator-capacity"><div class="capacity-meta"><span>Mức lấp đầy</span><b>${percentage}%</b></div><div class="progress-track"><i class="${status.className}" style="width:${Math.max(percentage, 4)}%"></i></div></div><span class="status-tag ${status.className}"><i></i>${status.text}</span></div>`;
+  const incomingNote = hub.incomingBikes > 0 ? ` · 🚚 +${hub.incomingBikes} đang đến` : "";
+  return `<div class="operator-hub-row"><span class="hub-mini-icon ${hub.tone}">${icon("pin")}</span><div class="operator-hub-name"><b>${escapeHtml(hub.name)}</b><small>${hub.bikes} xe sẵn sàng${incomingNote} · ${hub.parking} ô đỗ · ${hub.chargers} trụ sạc</small></div><div class="operator-capacity"><div class="capacity-meta"><span>Mức lấp đầy${hub.incomingBikes > 0 ? " (gồm xe đang đến)" : ""}</span><b>${percentage}%</b></div><div class="progress-track"><i class="${status.className}" style="width:${Math.max(percentage, 4)}%"></i></div></div><span class="status-tag ${status.className}"><i></i>${status.text}</span></div>`;
 }
 
 export function movingVehicleRow(v) {

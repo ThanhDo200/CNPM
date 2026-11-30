@@ -17,18 +17,47 @@ const roadRouteSchema = z.union([
   }),
 ]);
 
+const HUB_INVENTORY_QUERY = `
+  WITH stationed AS (
+    SELECT hub_id,
+      count(*) FILTER (WHERE status = 'ready' AND battery > 50)::int AS available_vehicles,
+      count(*) FILTER (WHERE status = 'ready' AND battery >= 20)::int AS dispatchable_vehicles,
+      count(*) FILTER (WHERE status NOT IN ('in_use', 'in_transit'))::int AS stationed_vehicles
+    FROM vehicles
+    GROUP BY hub_id
+  ),
+  incoming_dsp AS (
+    SELECT d.destination_hub_id AS hub_id, count(dv.vehicle_id)::int AS cnt
+    FROM dispatch_orders d
+    JOIN dispatch_vehicles dv ON dv.dispatch_id = d.id
+    JOIN vehicles v ON v.id = dv.vehicle_id
+    WHERE d.status = 'approved' AND v.status = 'in_transit'
+    GROUP BY d.destination_hub_id
+  ),
+  incoming_trp AS (
+    SELECT t.destination_hub_id AS hub_id, count(t.id)::int AS cnt
+    FROM trips t
+    JOIN vehicles v ON v.id = t.vehicle_id
+    WHERE t.ended_at IS NULL AND v.status = 'in_use'
+    GROUP BY t.destination_hub_id
+  )
+  SELECT h.id, h.name, h.area, h.latitude, h.longitude,
+    h.free_parking, h.free_chargers,
+    COALESCE(s.available_vehicles, 0)::int AS available_vehicles,
+    COALESCE(s.dispatchable_vehicles, 0)::int AS dispatchable_vehicles,
+    COALESCE(s.stationed_vehicles, 0)::int AS stationed_vehicles,
+    (COALESCE(idsp.cnt, 0) + COALESCE(itrp.cnt, 0))::int AS incoming_vehicles,
+    (COALESCE(s.stationed_vehicles, 0) + COALESCE(idsp.cnt, 0) + COALESCE(itrp.cnt, 0))::int AS total_vehicles
+  FROM hubs h
+  LEFT JOIN stationed s ON s.hub_id = h.id
+  LEFT JOIN incoming_dsp idsp ON idsp.hub_id = h.id
+  LEFT JOIN incoming_trp itrp ON itrp.hub_id = h.id
+  ORDER BY h.name
+`;
+
 export async function listHubs(req, res, next) {
   try {
-    const result = await pool.query(
-      `SELECT h.id, h.name, h.area, h.latitude, h.longitude,
-        h.free_parking, h.free_chargers,
-        count(v.id) FILTER (WHERE v.status = 'ready' AND v.battery > 50)::int AS available_vehicles,
-        count(v.id)::int AS total_vehicles
-       FROM hubs h
-       LEFT JOIN vehicles v ON v.hub_id = h.id
-       GROUP BY h.id
-       ORDER BY h.name`,
-    );
+    const result = await pool.query(HUB_INVENTORY_QUERY);
     res.json({ hubs: result.rows });
   } catch (error) {
     next(error);
@@ -49,15 +78,7 @@ export async function recommendRoute(req, res, next) {
   }
 
   try {
-    const hubsResult = await pool.query(
-      `SELECT h.id, h.name, h.area, h.latitude, h.longitude,
-        h.free_parking, h.free_chargers,
-        count(v.id) FILTER (WHERE v.status = 'ready' AND v.battery > 50)::int AS available_vehicles,
-        count(v.id)::int AS total_vehicles
-       FROM hubs h
-       LEFT JOIN vehicles v ON v.hub_id = h.id
-       GROUP BY h.id`,
-    );
+    const hubsResult = await pool.query(HUB_INVENTORY_QUERY);
     const location = { latitude, longitude };
     const recommendations = nearestHubs(location, hubsResult.rows, resource);
     if (!recommendations.length) return res.status(404).json({ error: "Không có Hub phù hợp đang hoạt động." });

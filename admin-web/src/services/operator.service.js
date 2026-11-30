@@ -43,13 +43,15 @@ export async function handleOperatorAction(action, data, { render, setPage, refr
     }
     const sourceHub = hubs.find((hub) => hub.id === sourceHubId);
     const destHub = hubs.find((hub) => hub.id === destinationHubId);
-    if (quantity > sourceHub.bikes) throw new Error(`Hub nguồn chỉ còn ${sourceHub.bikes} xe sẵn sàng.`);
+    const sourceAvail = sourceHub.dispatchBikes ?? sourceHub.bikes;
+    if (quantity > sourceAvail) throw new Error(`Hub nguồn chỉ còn ${sourceAvail} xe khả dụng để điều phối.`);
     if (quantity > destHub.parking) throw new Error(`Hub đích chỉ còn ${destHub.parking} ô đỗ trống.`);
     const result = (await createOperatorDispatch(sourceHubId, destinationHubId, quantity, false)).dispatch;
     state.dispatchDraft = false;
     state.dispatchQuantity = undefined;
+    state.hubs = await fetchHubs();
     await refresh();
-    showToast(`Đã lưu đề xuất điều phối ${result.code}.`);
+    showToast(`Đã lưu đề xuất điều phối ${result.code} (${result.quantity} xe).`);
   } else if (action === "approve-dispatch") {
     const pending = !state.dispatchDraft && state.dispatches.find((dispatch) => dispatch.status === "proposed");
     let result;
@@ -65,7 +67,8 @@ export async function handleOperatorAction(action, data, { render, setPage, refr
       }
       const sourceHub = hubs.find((hub) => hub.id === sourceHubId);
       const destHub = hubs.find((hub) => hub.id === destinationHubId);
-      if (quantity > sourceHub.bikes) throw new Error(`Hub nguồn chỉ còn ${sourceHub.bikes} xe sẵn sàng.`);
+      const sourceAvail = sourceHub.dispatchBikes ?? sourceHub.bikes;
+      if (quantity > sourceAvail) throw new Error(`Hub nguồn chỉ còn ${sourceAvail} xe khả dụng để điều phối.`);
       if (quantity > destHub.parking) throw new Error(`Hub đích chỉ còn ${destHub.parking} ô đỗ trống.`);
       result = (await createOperatorDispatch(sourceHubId, destinationHubId, quantity, true)).dispatch;
     }
@@ -88,6 +91,7 @@ export async function handleOperatorAction(action, data, { render, setPage, refr
     showToast("Xe đã được ghi nhận đến Hub đích và giải phóng khóa điều chuyển.");
   } else if (action === "new-dispatch") {
     state.dispatchDraft = true;
+    state.dispatchQuantity = undefined;
     render();
   } else if (action === "scenario") {
     state.selectedScenario = id;
@@ -163,12 +167,14 @@ export async function handleOperatorAction(action, data, { render, setPage, refr
     const valueNode = document.getElementById("quantity-value");
     if (!valueNode) return true;
     const current = Number.parseInt(valueNode.textContent, 10) || 1;
-    const maxSource = Number(document.getElementById("dispatch-source")?.selectedOptions?.[0]?.dataset.availableVehicles || 12);
-    const maxDest = Number(document.getElementById("dispatch-destination")?.selectedOptions?.[0]?.dataset.freeParking || 12);
-    const maximum = Math.min(maxSource, maxDest);
-    const next = Math.max(1, Math.min(12, maximum, current + Number(delta)));
+    const maxSource = Number(document.getElementById("dispatch-source")?.selectedOptions?.[0]?.dataset.availableVehicles || 34);
+    const destOpt = document.getElementById("dispatch-destination")?.selectedOptions?.[0];
+    const maxDestParking = Number(destOpt?.dataset.freeParking || 34);
+    const maxDestGreen = Number(destOpt?.dataset.maxGreen || maxDestParking);
+    const maximum = Math.max(1, Math.min(34, maxSource, maxDestGreen > 0 ? maxDestGreen : maxDestParking));
+    const next = Math.max(1, Math.min(maximum, current + Number(delta)));
     state.dispatchQuantity = next;
-    valueNode.innerHTML = `${String(next).padStart(2, "0")} <small>xe</small>`;
+    render();
   } else {
     return false;
   }
