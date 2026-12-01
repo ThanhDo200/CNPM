@@ -56,20 +56,25 @@ export function clearSharedLocation() {
 
 export async function fetchHubs() {
   const result = await apiRequest("/hubs");
-  return result.hubs.map((hub) => ({
-    id: hub.id,
-    name: hub.name,
-    area: hub.area,
-    latitude: Number(hub.latitude),
-    longitude: Number(hub.longitude),
-    bikes: hub.available_vehicles,
-    dispatchBikes: hub.dispatchable_vehicles ?? hub.available_vehicles,
-    stationedBikes: hub.stationed_vehicles ?? hub.total_vehicles ?? hub.available_vehicles,
-    incomingBikes: hub.incoming_vehicles ?? 0,
-    totalBikes: hub.total_vehicles ?? hub.available_vehicles,
-    parking: hub.free_parking,
-    chargers: hub.free_chargers,
-    demand: hub.available_vehicles < 4 ? "Cần bổ sung" : "Ổn định",
-    tone: hub.available_vehicles < 4 ? "amber" : "mint",
-  }));
+  return result.hubs.map((hub) => {
+    const totalVehicles = hub.total_vehicles ?? hub.available_vehicles;
+    return {
+      id: hub.id,
+      name: hub.name,
+      area: hub.area,
+      latitude: Number(hub.latitude),
+      longitude: Number(hub.longitude),
+      bikes: hub.available_vehicles,
+      dispatchBikes: hub.dispatchable_vehicles ?? hub.available_vehicles,
+      stationedBikes: hub.stationed_vehicles ?? totalVehicles,
+      incomingBikes: hub.incoming_vehicles ?? 0,
+      totalBikes: totalVehicles,
+      totalSharedBikes: hub.total_shared_vehicles ?? totalVehicles,
+      totalSlots: hub.total_parking_slots ?? (totalVehicles + hub.free_parking),
+      parking: hub.free_parking,
+      chargers: hub.free_chargers,
+      demand: hub.available_vehicles < 4 ? "Cần bổ sung" : "Ổn định",
+      tone: hub.available_vehicles < 4 ? "amber" : "mint",
+    };
+  });
 }

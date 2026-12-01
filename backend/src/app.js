@@ -28,6 +28,8 @@ import {
   getIncidents,
   getOperatorVehicles,
   postDispatch,
+  postOperatorVehicleBreakdown,
+  postOperatorVehicleDivertCharging,
   rejectDispatchRequest,
   reportIncident,
   requestTripCharging,
@@ -135,6 +137,8 @@ app.post("/api/incidents", requireAuth, reportIncident);
 app.get("/api/operator/incidents", requireAuth, requireOperator, getIncidents);
 app.patch("/api/operator/incidents/:id", requireAuth, requireOperator, setIncidentStatus);
 app.get("/api/operator/vehicles", requireAuth, requireOperator, getOperatorVehicles);
+app.post("/api/operator/vehicles/:id/breakdown", requireAuth, requireOperator, postOperatorVehicleBreakdown);
+app.post("/api/operator/vehicles/:id/divert-charging", requireAuth, requireOperator, postOperatorVehicleDivertCharging);
 app.get("/api/operator/dispatches", requireAuth, requireOperator, getDispatches);
 app.post("/api/operator/dispatches", requireAuth, requireOperator, postDispatch);
 app.post("/api/operator/dispatches/:id/approve", requireAuth, requireOperator, approveDispatchRequest);

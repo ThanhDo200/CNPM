@@ -153,13 +153,29 @@ export async function requestOwnedVehicleCharging(userId, vehicleId) {
       throw error;
     }
     const activeReservation = await client.query(
-      "SELECT 1 FROM reservations WHERE user_id = $1 AND status IN ('held', 'queued') LIMIT 1",
+      `SELECT id, hub_id, vehicle_id, owned_vehicle_id, resource_kind, status,
+              destination_hub_id, destination_parking_held
+       FROM reservations
+       WHERE user_id = $1 AND status IN ('held', 'queued')
+       FOR UPDATE`,
       [userId],
     );
+    let divertedFromHub = null;
     if (activeReservation.rowCount) {
-      const error = new Error("Bạn đang có một lượt đặt chỗ còn hiệu lực tại Hub (Quota = 1).");
-      error.status = 409;
-      throw error;
+      const existingRes = activeReservation.rows[0];
+      // Cho phép xe cá nhân đang giữ chỗ đỗ/sạc chuyển hướng giữa chừng sang yêu cầu sạc thông minh
+      if (existingRes.owned_vehicle_id === vehicleId && ["parking", "charging"].includes(existingRes.resource_kind)) {
+        if (existingRes.status === "held") {
+          const col = existingRes.resource_kind === "parking" ? "free_parking" : "free_chargers";
+          await client.query(`UPDATE hubs SET ${col} = ${col} + 1 WHERE id = $1`, [existingRes.hub_id]);
+        }
+        await client.query("UPDATE reservations SET status = 'cancelled' WHERE id = $1", [existingRes.id]);
+        divertedFromHub = { hubId: existingRes.hub_id, kind: existingRes.resource_kind };
+      } else {
+        const error = new Error("Bạn đang có một lượt đặt chỗ khác còn hiệu lực tại Hub (Quota = 1).");
+        error.status = 409;
+        throw error;
+      }
     }
     const activeOwnedCharge = await client.query(
       `SELECT status FROM charging_sessions
@@ -238,7 +254,42 @@ export async function requestOwnedVehicleCharging(userId, vehicleId) {
     client.release();
   }
   await scheduleChargingQueues();
+  try {
+    const { autoProposeDispatches, promoteReservationQueues } = await import("./business.service.js");
+    await promoteReservationQueues();
+    await autoProposeDispatches();
+  } catch {
+    // ignore background sync errors
+  }
   return { sessionId: session.id, status: "queued", hubId: session.hub_id };
+}
+
+export async function ensureFleetVehicleCharging(client, { hubId, vehicleId, battery, capacity = 0.75, urgent = false }) {
+  if (!hubId || !vehicleId) return null;
+  const existing = await client.query(
+    `SELECT id FROM charging_sessions
+     WHERE vehicle_id = $1 AND status IN ('waiting_trip', 'queued', 'charging')
+     LIMIT 1`,
+    [vehicleId],
+  );
+  if (existing.rowCount) return existing.rows[0].id;
+
+  const userRes = await client.query(
+    "SELECT id FROM users ORDER BY (role = 'operator') DESC, created_at ASC LIMIT 1",
+  );
+  if (!userRes.rowCount) return null;
+
+  const safeBattery = Math.max(0, Math.min(99, Number(battery) || 0));
+  const safeCap = Math.max(0.5, Math.min(1.0, Number(capacity) || 0.75));
+  const inserted = await client.query(
+    `INSERT INTO charging_sessions
+       (user_id, hub_id, vehicle_id, status, urgent, deadline_at, battery_start,
+        battery_current, target_battery, battery_capacity_kwh)
+     VALUES ($1, $2, $3, 'queued', $4, now() + interval '4 hours', $5, $5, 100, $6)
+     RETURNING id`,
+    [userRes.rows[0].id, hubId, vehicleId, Boolean(urgent), safeBattery, safeCap],
+  );
+  return inserted.rows[0].id;
 }
 
 export async function queueTripCharging(client, { userId, vehicleId, hubId, battery, capacity }) {

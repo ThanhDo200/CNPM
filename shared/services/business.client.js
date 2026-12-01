@@ -76,8 +76,24 @@ export function fetchWalletTransactions() {
   return apiRequest("/wallet/transactions");
 }
 
-export function submitIncident(description = "", breakdownType = "midroute") {
-  return apiRequest("/incidents", { method: "POST", body: { description, breakdownType } });
+export function submitIncident(description = "", breakdownType = "midroute", vehicleId) {
+  const body = { description, breakdownType };
+  if (vehicleId) body.vehicleId = vehicleId;
+  return apiRequest("/incidents", { method: "POST", body });
+}
+
+export function reportOperatorVehicleBreakdown(vehicleId, breakdownType = "midroute", description = "") {
+  return apiRequest(`/operator/vehicles/${encodeURIComponent(vehicleId)}/breakdown`, {
+    method: "POST",
+    body: { breakdownType, description },
+  });
+}
+
+export function divertOperatorVehicleCharging(vehicleId, targetHubId) {
+  return apiRequest(`/operator/vehicles/${encodeURIComponent(vehicleId)}/divert-charging`, {
+    method: "POST",
+    body: targetHubId ? { targetHubId } : {},
+  });
 }
 
 export function fetchOperatorIncidents() {

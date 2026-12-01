@@ -56,12 +56,13 @@ export function renderOperatorOverview(state) {
       <div id="live-moving-table-container">
         ${movingVehicles.length > 0 ? `
           <div class="table-card fleet-table-scroll" style="overflow-x: auto;">
-            <div class="table-head" style="grid-template-columns: 100px 140px 1fr 100px 160px; min-width: 680px;">
+            <div class="table-head" style="grid-template-columns: 95px 135px 1fr 85px 145px 190px; min-width: 780px;">
               <span>MÃ XE</span>
               <span>TRẠNG THÁI</span>
               <span>HÀNH TRÌNH / ĐÍCH ĐẾN</span>
               <span>MỨC PIN</span>
-              <span>TỌA ĐỘ GPS (LIVE)</span>
+              <span>TỌA ĐỘ GPS</span>
+              <span>XỬ LÝ GIỮA ĐƯỜNG</span>
             </div>
             ${movingVehicles.map(movingVehicleRow).join("")}
           </div>
@@ -165,14 +166,19 @@ export function operatorHubRow(hub) {
 }
 
 export function movingVehicleRow(v) {
-  const dest = v.destinationHubName ? `Đến ${v.destinationHubName}` : "Đang đến Hub đích";
-  const batteryColor = v.battery > 50 ? "#10b981" : "#f59e0b";
-  return `<div class="table-row" style="grid-template-columns: 100px 140px 1fr 100px 160px; min-width: 680px; font-size: 13px; background: rgba(245, 158, 11, 0.05);">
+  const destPrefix = v.chargingRequested ? "⚡ Sạc tại " : "Đến ";
+  const dest = v.destinationHubName ? `${destPrefix}${v.destinationHubName}` : "Đang đến Hub đích";
+  const batteryColor = v.battery > 50 ? "#10b981" : v.battery >= 20 ? "#f59e0b" : "#ef4444";
+  return `<div class="table-row" style="grid-template-columns: 95px 135px 1fr 85px 145px 190px; min-width: 780px; font-size: 13px; background: rgba(245, 158, 11, 0.05);">
     <b style="color:#d97706;">🚴 ${escapeHtml(v.id)}</b>
     <span class="status-tag status-amber"><i></i>${v.status === "in_transit" ? "Đang điều chuyển" : "Đang chạy"}</span>
     <span><b>${escapeHtml(v.hubName || "Hub nguồn")}</b> &rarr; <b style="color:#2563eb;">${escapeHtml(dest)}</b></span>
     <b style="color:${batteryColor}">${v.battery}%</b>
     <small style="font-family:monospace;color:#475569;">${v.latitude.toFixed(5)}, ${v.longitude.toFixed(5)}</small>
+    <div style="display:flex;gap:4px;flex-wrap:wrap;">
+      <button type="button" class="button button-outline" style="padding:3px 8px;font-size:11px;" data-action="operator-divert-charge" data-id="${escapeHtml(v.id)}">⚡ Chuyển sạc</button>
+      <button type="button" class="button button-outline" style="padding:3px 8px;font-size:11px;color:#dc2626;border-color:#fca5a5;" data-action="operator-vehicle-breakdown" data-id="${escapeHtml(v.id)}">🔧 Báo hỏng</button>
+    </div>
   </div>`;
 }
 

@@ -34,13 +34,15 @@ export function renderDispatch(state) {
   const quantity = dispatch?.quantity || Math.min(maxTransferable, Math.max(1, state.dispatchQuantity || defaultQty));
   const canCreateDispatch = sourceCandidates.length > 0 && state.hubs.length > 1 && sourceAvail > 0 && (destination?.parking ?? 0) > 0;
 
-  const sTotal = (source?.totalBikes ?? source?.bikes ?? 0) + (source?.parking ?? 0) + (source?.chargers ?? 0);
-  const dTotal = (destination?.totalBikes ?? destination?.bikes ?? 0) + (destination?.parking ?? 0) + (destination?.chargers ?? 0);
+  const sOccupied = source?.occupiedSlots ?? source?.totalBikes ?? source?.bikes ?? 0;
+  const dOccupied = destination?.occupiedSlots ?? destination?.totalBikes ?? destination?.bikes ?? 0;
+  const sTotal = (source?.totalSlots && source.totalSlots > 0) ? source.totalSlots : (sOccupied + (source?.parking ?? 0));
+  const dTotal = (destination?.totalSlots && destination.totalSlots > 0) ? destination.totalSlots : (dOccupied + (destination?.parking ?? 0));
   const projSourcePct = !dispatch && source && sTotal > 0
-    ? Math.round((((source.totalBikes ?? source.bikes ?? 0) - quantity) / sTotal) * 100)
+    ? Math.min(100, Math.max(0, Math.round(((sOccupied - quantity) / sTotal) * 100)))
     : null;
   const projDestPct = !dispatch && destination && dTotal > 0
-    ? Math.round((((destination.totalBikes ?? destination.bikes ?? 0) + quantity) / dTotal) * 100)
+    ? Math.min(100, Math.max(0, Math.round(((dOccupied + quantity) / dTotal) * 100)))
     : null;
 
   const proposed = dispatch?.status === "proposed";

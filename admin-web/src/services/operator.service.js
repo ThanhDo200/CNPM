@@ -3,7 +3,9 @@ import {
   approveOperatorDispatch,
   completeOperatorDispatch,
   createOperatorDispatch,
+  divertOperatorVehicleCharging,
   rejectOperatorDispatch,
+  reportOperatorVehicleBreakdown,
   updateOperatorIncident,
 } from "/shared/services/business.client.js";
 import { fetchHubs } from "/shared/services/location.service.js";
@@ -33,6 +35,16 @@ export async function handleOperatorAction(action, data, { render, setPage, refr
   } else if (action === "incident-detail") {
     const incident = state.incidents.find((item) => item.id === id);
     if (incident) showToast(`${incident.code || incident.id} · ${incident.location}`, "info");
+  } else if (action === "operator-vehicle-breakdown") {
+    await reportOperatorVehicleBreakdown(id, "midroute", "Operator ghi nhận sự cố hỏng xe giữa đường");
+    await Promise.all([refresh(), fetchHubs().then((hubs) => { state.hubs = hubs; })]);
+    render();
+    showToast(`Đã ghi nhận xe ${id} hỏng giữa đường, giải phóng chỗ đỗ Hub đích và cập nhật điều phối.`, "warning");
+  } else if (action === "operator-divert-charge") {
+    const res = await divertOperatorVehicleCharging(id);
+    await Promise.all([refresh(), fetchHubs().then((hubs) => { state.hubs = hubs; })]);
+    render();
+    showToast(res?.message || `Đã chuyển hướng xe ${id} về trạm sạc gần nhất.`);
   } else if (action === "propose-dispatch") {
     const quantity = Number.parseInt(document.getElementById("quantity-value")?.textContent || "1", 10) || 1;
     const sourceHubId = document.getElementById("dispatch-source")?.value;

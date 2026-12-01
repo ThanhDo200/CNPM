@@ -1,5 +1,15 @@
 import { pool } from "../db/pool.js";
-import { promoteReservationQueues } from "./business.service.js";
+import {
+  divertTripForCharging,
+  divertVehicleToCharge,
+  findChargingRecommendation,
+  promoteReservationQueues,
+  reportVehicleBreakdown,
+} from "./business.service.js";
+import {
+  ensureFleetVehicleCharging,
+  scheduleChargingQueues,
+} from "./charging.service.js";
 
 const VEHICLE_ID = /^EB-\d{3}$/;
 
@@ -13,15 +23,25 @@ export async function acceptTelemetry(vehicleId, payload) {
 
   const client = await pool.connect();
   let becameReady = false;
+  let becameStationedLowBattery = false;
+  let activeTripToDivertId = null;
+  let shouldDivertTransit = false;
+  let shouldTriggerOutOfBattery = false;
+  let explicitBreakdownType = null;
+
   try {
     await client.query("BEGIN");
-    const vehicle = await client.query("SELECT id, status, battery FROM vehicles WHERE id = $1 FOR UPDATE", [vehicleId]);
+    const vehicle = await client.query(
+      "SELECT id, hub_id, status, battery, battery_capacity_kwh FROM vehicles WHERE id = $1 FOR UPDATE",
+      [vehicleId],
+    );
     if (!vehicle.rowCount) {
       await client.query("ROLLBACK");
       return false;
     }
-    const previousStatus = vehicle.rows[0].status;
-    const previousBattery = Number(vehicle.rows[0].battery);
+    const vehRow = vehicle.rows[0];
+    const previousStatus = vehRow.status;
+    const previousBattery = Number(vehRow.battery);
     const previouslyEligible = previousStatus === "ready" && previousBattery > 50;
 
     await client.query(
@@ -40,19 +60,98 @@ export async function acceptTelemetry(vehicleId, payload) {
        WHERE id = $1`,
       [vehicleId, payload.latitude, payload.longitude, payload.battery],
     );
-    await client.query("COMMIT");
 
-    const newStatus = ['reserved', 'in_use', 'in_transit', 'charging', 'maintenance', 'offline'].includes(previousStatus)
+    const newStatus = ["reserved", "in_use", "in_transit", "charging", "maintenance", "offline"].includes(previousStatus)
       ? previousStatus
-      : (payload.battery < 20 ? 'low_battery' : 'ready');
-    const nowEligible = newStatus === 'ready' && payload.battery > 50;
+      : (payload.battery < 20 ? "low_battery" : "ready");
+    const nowEligible = newStatus === "ready" && payload.battery > 50;
     becameReady = !previouslyEligible && nowEligible;
+
+    // Nếu xe tại Hub vừa chuyển sang low_battery (< 20%), tự động xếp hàng vào trụ sạc thông minh
+    if (newStatus === "low_battery" && previousStatus !== "low_battery" && vehRow.hub_id) {
+      await ensureFleetVehicleCharging(client, {
+        hubId: vehRow.hub_id,
+        vehicleId,
+        battery: payload.battery,
+        capacity: vehRow.battery_capacity_kwh,
+        urgent: false,
+      });
+      becameStationedLowBattery = true;
+    }
+
+    // Kiểm tra sự cố báo hỏng trực tiếp qua gói tin telemetry (nếu thiết bị IoT gửi cờ fault / status = 'broken')
+    if (previousStatus !== "maintenance" && (payload.fault || payload.status === "broken" || payload.status === "broken_midroute")) {
+      explicitBreakdownType = payload.breakdownType === "to_hub" || payload.status === "broken" ? "to_hub" : "midroute";
+    } else if (payload.battery === 0 && ["in_use", "in_transit"].includes(previousStatus)) {
+      // Cạn sạch pin 0% khi đang chạy trên đường
+      shouldTriggerOutOfBattery = true;
+    } else if (payload.battery > 0 && payload.battery < 20) {
+      if (previousStatus === "in_use") {
+        const tripCheck = await client.query(
+          `SELECT id FROM trips
+           WHERE vehicle_id = $1 AND ended_at IS NULL AND NOT charging_requested
+           LIMIT 1`,
+          [vehicleId],
+        );
+        if (tripCheck.rowCount) {
+          activeTripToDivertId = tripCheck.rows[0].id;
+        }
+      } else if (previousStatus === "in_transit") {
+        const dspCheck = await client.query(
+          `SELECT d.destination_hub_id, h.free_chargers
+           FROM dispatch_orders d
+           JOIN dispatch_vehicles dv ON dv.dispatch_id = d.id
+           JOIN hubs h ON h.id = d.destination_hub_id
+           WHERE dv.vehicle_id = $1 AND d.status = 'approved'
+           ORDER BY d.created_at DESC LIMIT 1`,
+          [vehicleId],
+        );
+        if (dspCheck.rowCount && Number(dspCheck.rows[0].free_chargers) < 1) {
+          shouldDivertTransit = true;
+        }
+      }
+    }
+
+    await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
   } finally {
     client.release();
   }
-  if (becameReady) await promoteReservationQueues();
+
+  if (becameReady) {
+    await promoteReservationQueues().catch(() => {});
+  }
+  if (becameStationedLowBattery) {
+    await scheduleChargingQueues().catch(() => {});
+  }
+  if (explicitBreakdownType) {
+    await reportVehicleBreakdown(null, vehicleId, {
+      breakdownType: explicitBreakdownType,
+      description: typeof payload.faultReason === "string" ? payload.faultReason : "Thiết bị IoT phát cảnh báo lỗi phần cứng trên lộ trình",
+    }).catch(() => {});
+  } else if (shouldTriggerOutOfBattery) {
+    await reportVehicleBreakdown(null, vehicleId, {
+      breakdownType: "midroute",
+      isOutOfBattery: true,
+    }).catch(() => {});
+  } else if (activeTripToDivertId) {
+    await divertTripForCharging(activeTripToDivertId, {
+      currentBattery: payload.battery,
+      autoTriggered: true,
+    }).catch(() => {});
+  } else if (shouldDivertTransit) {
+    const rec = await findChargingRecommendation({
+      latitude: payload.latitude,
+      longitude: payload.longitude,
+    }).catch(() => null);
+    if (rec?.hub?.id) {
+      await divertVehicleToCharge(vehicleId, {
+        targetHubId: rec.hub.id,
+        autoTriggered: true,
+      }).catch(() => {});
+    }
+  }
   return true;
 }

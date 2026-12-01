@@ -1,10 +1,16 @@
 import { icon } from "./icons.js";
 
 export function hubCapacity(hub) {
-  const totalVehicles = Number(hub.totalBikes ?? hub.bikes ?? 0);
-  const totalSlots = totalVehicles + Number(hub.parking ?? 0) + Number(hub.chargers ?? 0);
+  const totalVehicles = Math.max(
+    0,
+    Number(hub.occupiedSlots ?? hub.totalBikes ?? hub.totalVehicles ?? hub.bikes) || 0,
+  );
+  const explicitSlots = Math.max(0, Number(hub.totalSlots ?? hub.totalParkingSlots) || 0);
+  const totalSlots = explicitSlots > 0
+    ? explicitSlots
+    : (totalVehicles + Math.max(0, Number(hub.parking ?? hub.freeParking) || 0));
   if (totalSlots <= 0) return 0;
-  return Math.round((totalVehicles / totalSlots) * 100);
+  return Math.min(100, Math.round((totalVehicles / totalSlots) * 100));
 }
 
 export function statusForHub(hub) {
@@ -18,34 +24,40 @@ export function suggestBalancedDispatch(sourceHub, destinationHub, options = {})
   if (!sourceHub || !destinationHub || sourceHub.id === destinationHub.id) return 0;
   const allowPreventive = Boolean(options.allowPreventive);
 
-  const sourceVehicles = Math.max(0, Number(sourceHub.totalBikes ?? sourceHub.totalVehicles ?? sourceHub.bikes) || 0);
-  const sourceParking = Math.max(0, Number(sourceHub.parking ?? sourceHub.freeParking) || 0);
-  const sourceChargers = Math.max(0, Number(sourceHub.chargers ?? sourceHub.freeChargers) || 0);
-  const sourceUnheldPersonal = Math.max(0, Number(sourceHub.unheldIncomingPersonal) || 0);
-  const sourceTotalSlots = sourceVehicles + sourceParking + sourceChargers;
-
-  const destVehicles = Math.max(0, Number(destinationHub.totalBikes ?? destinationHub.totalVehicles ?? destinationHub.bikes) || 0);
-  const destParking = Math.max(0, Number(destinationHub.parking ?? destinationHub.freeParking) || 0);
-  const destChargers = Math.max(0, Number(destinationHub.chargers ?? destinationHub.freeChargers) || 0);
-  const destUnheldPersonal = Math.max(0, Number(destinationHub.unheldIncomingPersonal) || 0);
-  const destTotalSlots = destVehicles + destParking + destChargers;
-
-  if (sourceTotalSlots <= 0 || destTotalSlots <= 0) return 0;
-
-  const postSourceSlots = (q) => (
-    (sourceVehicles - q)
-    + Math.max(0, sourceParking + q - sourceUnheldPersonal)
-    + sourceChargers
+  const sourceVehicles = Math.max(
+    0,
+    Number(sourceHub.occupiedSlots ?? sourceHub.totalBikes ?? sourceHub.totalVehicles ?? sourceHub.bikes) || 0,
   );
-  const postSourcePct = (q) => {
-    const slots = postSourceSlots(q);
-    return slots > 0 ? Math.round(((sourceVehicles - q) / slots) * 100) : 0;
-  };
+  const sourceParking = Math.max(0, Number(sourceHub.parking ?? sourceHub.freeParking) || 0);
+  const sourceUnheldPersonal = Math.max(0, Number(sourceHub.unheldIncomingPersonal) || 0);
+  const effectiveSourceParking = Math.max(0, sourceParking - sourceUnheldPersonal);
+  const baseSourceSlots = Math.max(
+    0,
+    Number(sourceHub.totalSlots ?? sourceHub.totalParkingSlots) || 0,
+  ) || (sourceVehicles + effectiveSourceParking);
 
+  const destVehicles = Math.max(
+    0,
+    Number(destinationHub.occupiedSlots ?? destinationHub.totalBikes ?? destinationHub.totalVehicles ?? destinationHub.bikes) || 0,
+  );
+  const destParking = Math.max(0, Number(destinationHub.parking ?? destinationHub.freeParking) || 0);
+  const destUnheldPersonal = Math.max(0, Number(destinationHub.unheldIncomingPersonal) || 0);
   const effectiveDestParking = Math.max(0, destParking - destUnheldPersonal);
-  const effectiveDestSlots = destVehicles + effectiveDestParking + destChargers;
-  if (effectiveDestSlots <= 0) return 0;
-  const postDestPct = (q) => Math.round(((destVehicles + q) / effectiveDestSlots) * 100);
+  const effectiveDestSlots = Math.max(
+    0,
+    Number(destinationHub.totalSlots ?? destinationHub.totalParkingSlots) || 0,
+  ) || (destVehicles + effectiveDestParking);
+
+  if (baseSourceSlots <= 0 || effectiveDestSlots <= 0) return 0;
+
+  const postSourcePct = (q) => Math.min(
+    100,
+    Math.max(0, Math.round(((sourceVehicles - q) / baseSourceSlots) * 100)),
+  );
+  const postDestPct = (q) => Math.min(
+    100,
+    Math.max(0, Math.round(((destVehicles + q) / effectiveDestSlots) * 100)),
+  );
 
   const sourcePct = postSourcePct(0);
   const destPct = postDestPct(0);
@@ -55,12 +67,14 @@ export function suggestBalancedDispatch(sourceHub, destinationHub, options = {})
   if (!sourceIsRed && !destIsAmber && !allowPreventive) return 0;
   if (!sourceIsRed && !destIsAmber && (sourcePct - destPct) < 20) return 0;
 
-  const availableAtSource = Math.max(
+  const rawAvailAtSource = Math.max(
     0,
     Number(sourceHub.dispatchBikes ?? sourceHub.dispatchableVehicles ?? sourceHub.bikes ?? sourceHub.availableVehicles ?? 0) || 0,
   );
-  const physicalMax = Math.min(34, availableAtSource, effectiveDestParking);
-  if (physicalMax < 1) return 0;
+  const totalSharedAtSource = Math.max(
+    0,
+    Number(sourceHub.totalSharedBikes ?? sourceHub.totalSharedVehicles ?? sourceVehicles) || 0,
+  );
 
   let minToExitRed = 0;
   if (sourceIsRed) {
@@ -84,6 +98,19 @@ export function suggestBalancedDispatch(sourceHub, destinationHub, options = {})
   }
   const minToClearAlert = Math.max(minToExitRed, minToExitAmber);
 
+  let availableAtSource = rawAvailAtSource;
+  if (totalSharedAtSource < sourceVehicles && rawAvailAtSource > 0) {
+    const minKeepShared = totalSharedAtSource >= 3 ? 2 : (totalSharedAtSource >= 2 ? 1 : 0);
+    const nonDispatchableShared = Math.max(0, totalSharedAtSource - rawAvailAtSource);
+    const preferredMax = Math.max(0, rawAvailAtSource - Math.max(0, minKeepShared - nonDispatchableShared));
+    if (preferredMax >= minToClearAlert || !sourceIsRed) {
+      availableAtSource = preferredMax;
+    }
+  }
+
+  const physicalMax = Math.min(34, availableAtSource, effectiveDestParking);
+  if (physicalMax < 1) return 0;
+
   let maxKeepSourceGreen = 0;
   for (let q = 1; q <= physicalMax; q += 1) {
     if (postSourcePct(q) >= 22) maxKeepSourceGreen = q;
@@ -104,7 +131,6 @@ export function suggestBalancedDispatch(sourceHub, destinationHub, options = {})
   const hardGreenMax = Math.min(physicalMax, maxKeepSourceGreen, maxKeepDestGreen);
   if (hardGreenMax < 1) return 0;
 
-  const baseSourceSlots = Math.max(1, postSourceSlots(0));
   const equalizeK = Math.max(
     1,
     Math.round((sourceVehicles * effectiveDestSlots - destVehicles * baseSourceSlots) / (baseSourceSlots + effectiveDestSlots)),
@@ -136,12 +162,17 @@ export function suggestBalancedDispatch(sourceHub, destinationHub, options = {})
 
 export function maxSafeDestIntake(destinationHub) {
   if (!destinationHub) return 0;
-  const destVehicles = Math.max(0, Number(destinationHub.totalBikes ?? destinationHub.totalVehicles ?? destinationHub.bikes) || 0);
+  const destVehicles = Math.max(
+    0,
+    Number(destinationHub.occupiedSlots ?? destinationHub.totalBikes ?? destinationHub.totalVehicles ?? destinationHub.bikes) || 0,
+  );
   const destParking = Math.max(0, Number(destinationHub.parking ?? destinationHub.freeParking) || 0);
-  const destChargers = Math.max(0, Number(destinationHub.chargers ?? destinationHub.freeChargers) || 0);
   const destUnheldPersonal = Math.max(0, Number(destinationHub.unheldIncomingPersonal) || 0);
   const effectiveParking = Math.max(0, destParking - destUnheldPersonal);
-  const totalSlots = destVehicles + effectiveParking + destChargers;
+  const totalSlots = Math.max(
+    0,
+    Number(destinationHub.totalSlots ?? destinationHub.totalParkingSlots) || 0,
+  ) || (destVehicles + effectiveParking);
   if (totalSlots <= 0) return 0;
   let best = 0;
   for (let q = 1; q <= effectiveParking; q += 1) {
@@ -165,18 +196,19 @@ export function findBestDispatchPlan(hubs = [], options = {}) {
       const quantity = suggestBalancedDispatch(source, dest, { allowPreventive });
       if (quantity < 1) continue;
 
-      const sVehicles = Math.max(0, Number(source.totalBikes ?? source.bikes) || 0);
-      const sParking = Math.max(0, Number(source.parking) || 0);
-      const sChargers = Math.max(0, Number(source.chargers) || 0);
-      const sSlotsAfter = (sVehicles - quantity)
-        + Math.max(0, sParking + quantity - (source.unheldIncomingPersonal ?? 0))
-        + sChargers;
-      const afterSourcePct = sSlotsAfter > 0 ? Math.round(((sVehicles - quantity) / sSlotsAfter) * 100) : 0;
+      const sVehicles = Math.max(0, Number(source.occupiedSlots ?? source.totalBikes ?? source.bikes) || 0);
+      const sEffParking = Math.max(0, (Number(source.parking) || 0) - (source.unheldIncomingPersonal ?? 0));
+      const sSlotsAfter = Math.max(0, Number(source.totalSlots ?? source.totalParkingSlots) || 0) || (sVehicles + sEffParking);
+      const afterSourcePct = sSlotsAfter > 0
+        ? Math.min(100, Math.max(0, Math.round(((sVehicles - quantity) / sSlotsAfter) * 100)))
+        : 0;
 
-      const dVehicles = Math.max(0, Number(dest.totalBikes ?? dest.bikes) || 0);
+      const dVehicles = Math.max(0, Number(dest.occupiedSlots ?? dest.totalBikes ?? dest.bikes) || 0);
       const dEffParking = Math.max(0, (Number(dest.parking) || 0) - (dest.unheldIncomingPersonal ?? 0));
-      const dSlotsAfter = dVehicles + dEffParking + (Number(dest.chargers) || 0);
-      const afterDestPct = dSlotsAfter > 0 ? Math.round(((dVehicles + quantity) / dSlotsAfter) * 100) : 0;
+      const dSlotsAfter = Math.max(0, Number(dest.totalSlots ?? dest.totalParkingSlots) || 0) || (dVehicles + dEffParking);
+      const afterDestPct = dSlotsAfter > 0
+        ? Math.min(100, Math.max(0, Math.round(((dVehicles + quantity) / dSlotsAfter) * 100)))
+        : 0;
 
       const clearsAlert = (!sRed || afterSourcePct <= 80) && (!dAmber || afterDestPct >= 20);
       const fixesDualImbalance = sRed && dAmber && clearsAlert;

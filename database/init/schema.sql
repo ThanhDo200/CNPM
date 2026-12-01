@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS vehicles (
 ALTER TABLE vehicles
   ADD COLUMN IF NOT EXISTS battery_capacity_kwh numeric(4, 2) NOT NULL DEFAULT 0.75 CHECK (battery_capacity_kwh BETWEEN 0.50 AND 1.00),
   ADD COLUMN IF NOT EXISTS last_used_at timestamptz;
+ALTER TABLE vehicles ALTER COLUMN hub_id DROP NOT NULL;
 ALTER TABLE vehicles DROP CONSTRAINT IF EXISTS vehicles_status_check;
 ALTER TABLE vehicles ADD CONSTRAINT vehicles_status_check
   CHECK (status IN ('ready', 'reserved', 'in_use', 'in_transit', 'low_battery', 'charging', 'maintenance', 'offline'));
@@ -232,7 +233,8 @@ CREATE TABLE IF NOT EXISTS incidents (
 ALTER TABLE incidents
   ADD COLUMN IF NOT EXISTS vehicle_id text REFERENCES vehicles(id),
   ADD COLUMN IF NOT EXISTS hub_id text REFERENCES hubs(id),
-  ADD COLUMN IF NOT EXISTS emergency_slot_held boolean NOT NULL DEFAULT false;
+  ADD COLUMN IF NOT EXISTS emergency_slot_held boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS emergency_slot_kind text CHECK (emergency_slot_kind IS NULL OR emergency_slot_kind IN ('parking', 'charger'));
 CREATE INDEX IF NOT EXISTS incidents_created_idx ON incidents(created_at DESC);
 
 CREATE TABLE IF NOT EXISTS dispatch_orders (

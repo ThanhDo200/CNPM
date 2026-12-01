@@ -618,7 +618,7 @@ function startChargingStatusPolling() {
 async function refreshOperatorData(fullRender = true) {
   if (!state.user || state.user.role !== "operator") return;
   const previousLatest = state.dispatches?.[0];
-  const previousDispatchSig = `${previousLatest?.id || ""}:${previousLatest?.status || ""}:${state.dispatches?.length || 0}`;
+  const previousDispatchSig = `${previousLatest?.id || ""}:${previousLatest?.status || ""}:${previousLatest?.quantity || 0}:${previousLatest?.sourceHubId || ""}:${previousLatest?.destinationHubId || ""}:${state.dispatches?.length || 0}`;
   const previousIncidentSig = (state.incidents || []).map((i) => `${i.id}:${i.status}`).join("|");
   const [incidentResult, dispatchResult, vehicleResult] = await Promise.all([
     fetch("/api/operator/incidents", { credentials: "same-origin", cache: "no-store" }).then(readApiResponse),
@@ -629,7 +629,7 @@ async function refreshOperatorData(fullRender = true) {
   state.dispatches = dispatchResult.dispatches;
   state.vehicles = vehicleResult.vehicles || [];
   const latest = state.dispatches[0];
-  const nextDispatchSig = `${latest?.id || ""}:${latest?.status || ""}:${state.dispatches?.length || 0}`;
+  const nextDispatchSig = `${latest?.id || ""}:${latest?.status || ""}:${latest?.quantity || 0}:${latest?.sourceHubId || ""}:${latest?.destinationHubId || ""}:${state.dispatches?.length || 0}`;
   const nextIncidentSig = (state.incidents || []).map((i) => `${i.id}:${i.status}`).join("|");
   const dispatchChanged = previousDispatchSig !== nextDispatchSig;
   const incidentsChanged = previousIncidentSig !== nextIncidentSig;
@@ -639,7 +639,7 @@ async function refreshOperatorData(fullRender = true) {
 
   updateOperatorIncidentBadge(state);
 
-  if (dispatchChanged && !fullRender) {
+  if ((dispatchChanged || incidentsChanged) && !fullRender) {
     await refreshHubs().catch(() => {});
   }
 
@@ -713,8 +713,8 @@ function updateOperatorLiveTables(state) {
     if (movingVehicles.length > 0) {
       movingContainer.innerHTML = `
         <div class="table-card fleet-table-scroll" style="overflow-x: auto;">
-          <div class="table-head" style="grid-template-columns: 100px 140px 1fr 100px 160px; min-width: 680px;">
-            <span>MÃ XE</span><span>TRẠNG THÁI</span><span>HÀNH TRÌNH / ĐÍCH ĐẾN</span><span>MỨC PIN</span><span>TỌA ĐỘ GPS (LIVE)</span>
+          <div class="table-head" style="grid-template-columns: 95px 135px 1fr 85px 145px 190px; min-width: 780px;">
+            <span>MÃ XE</span><span>TRẠNG THÁI</span><span>HÀNH TRÌNH / ĐÍCH ĐẾN</span><span>MỨC PIN</span><span>TỌA ĐỘ GPS</span><span>XỬ LÝ GIỮA ĐƯỜNG</span>
           </div>
           ${movingVehicles.map(movingVehicleRow).join("")}
         </div>

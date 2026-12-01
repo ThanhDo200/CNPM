@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { randomUUID } from "node:crypto";
 import {
   approveDispatch,
   cancelReservation,
@@ -10,18 +9,19 @@ import {
   createDispatch,
   createIncident,
   createReservation,
-  findChargingRecommendation,
+  divertTripForCharging,
+  divertVehicleToCharge,
   getStudentState,
   listDispatches,
   listIncidents,
   listOperatorVehicles,
   listWalletTransactions,
   rejectDispatch,
+  reportVehicleBreakdown,
   startTrip,
   updateIncidentStatus,
 } from "../services/business.service.js";
 import { pool } from "../db/pool.js";
-import { queueTripCharging } from "../services/charging.service.js";
 
 const reservationSchema = z.object({
   hubId: z.string().min(1).max(40),
@@ -30,12 +30,17 @@ const reservationSchema = z.object({
   ownedVehicleId: z.string().uuid().optional(),
 });
 const idSchema = z.string().uuid();
+const vehicleCodeSchema = z.string().trim().min(1).max(30);
 const trustCreditSchema = z.object({
   amountVnd: z.number().int().min(1000).max(200_000_000),
 });
 const incidentSchema = z.object({
   description: z.string().trim().max(500).optional().default(""),
   breakdownType: z.enum(["midroute", "to_hub"]).optional().default("midroute"),
+  vehicleId: z.string().trim().min(1).max(30).optional(),
+});
+const divertChargingSchema = z.object({
+  targetHubId: z.string().trim().min(1).max(40).optional(),
 });
 const dispatchSchema = z.object({
   sourceHubId: z.string().min(1).max(40),
@@ -134,75 +139,16 @@ export async function simulateTripBattery(req, res, next) {
 
 export async function requestTripCharging(req, res, next) {
   if (!idSchema.safeParse(req.params.id).success) return res.status(400).json({ error: "Mã chuyến đi không hợp lệ." });
-  const client = await pool.connect();
+  const parsed = divertChargingSchema.safeParse(req.body || {});
+  if (!parsed.success) return res.status(400).json({ error: "Thông tin Hub sạc không hợp lệ." });
   try {
-    await client.query("BEGIN");
-    const result = await client.query(
-      `UPDATE trips t SET charging_requested = true
-       FROM vehicles v
-       WHERE t.id = $1 AND t.user_id = $2 AND t.ended_at IS NULL
-         AND NOT t.charging_requested AND v.id = t.vehicle_id
-         AND (t.demo_low_battery OR v.battery < 20)
-       RETURNING t.vehicle_id, t.destination_hub_id, t.destination_parking_held,
-         v.latitude, v.longitude,
-         CASE WHEN t.demo_low_battery THEN 18 ELSE v.battery END AS battery,
-         v.battery_capacity_kwh`,
-      [req.params.id, req.user.id],
-    );
-    if (!result.rowCount) {
-      await client.query("ROLLBACK");
-      return res.status(409).json({ error: "Chuyến đi không hoạt động, pin chưa thấp hoặc yêu cầu sạc đã được gửi." });
-    }
-    const {
-      vehicle_id: vehicleId,
-      destination_hub_id: currentDestHubId,
-      destination_parking_held: destParkingHeld,
-      latitude,
-      longitude,
-      battery,
-      battery_capacity_kwh: capacity,
-    } = result.rows[0];
-
-    const recommendation = await findChargingRecommendation({
-      latitude: latitude === null ? null : Number(latitude),
-      longitude: longitude === null ? null : Number(longitude),
-    });
-    const targetHubId = recommendation?.hub?.id || currentDestHubId;
-    const targetHubName = recommendation?.hub?.name || targetHubId;
-
-    if (targetHubId !== currentDestHubId) {
-      if (destParkingHeld && currentDestHubId) {
-        await client.query("UPDATE hubs SET free_parking = free_parking + 1 WHERE id = $1", [currentDestHubId]);
-      }
-      await client.query(
-        "UPDATE trips SET destination_hub_id = $2, destination_parking_held = false WHERE id = $1",
-        [req.params.id, targetHubId],
-      );
-    }
-
-    await queueTripCharging(client, {
+    const result = await divertTripForCharging(req.params.id, {
       userId: req.user.id,
-      vehicleId,
-      hubId: targetHubId,
-      battery,
-      capacity,
+      preferredHubId: parsed.data.targetHubId || null,
     });
-    await client.query(
-      `INSERT INTO incidents (incident_code, user_id, vehicle_id, hub_id, title, description, location, severity)
-       VALUES ($1, $2, $3, $4, $5, 'Yêu cầu hỗ trợ sạc khẩn cấp trong chuyến đi.', $6, 'warning')`,
-      [`CHG-${randomUUID()}`, req.user.id, vehicleId, targetHubId, `Yêu cầu sạc cho ${vehicleId}`, targetHubName],
-    );
-    await client.query("COMMIT");
-    res.status(201).json({
-      message: `Đã giữ lịch sạc ưu tiên tại ${targetHubName} và cập nhật đích đến chuyến đi.`,
-      hubId: targetHubId,
-      hubName: targetHubName,
-    });
+    res.status(201).json(result);
   } catch (error) {
-    await client.query("ROLLBACK");
-    next(error);
-  } finally {
-    client.release();
+    try { respondError(res, error); } catch (unhandled) { next(unhandled); }
   }
 }
 
@@ -232,8 +178,44 @@ export async function reportIncident(req, res, next) {
       incident: await createIncident(req.user.id, {
         description: parsed.data.description,
         breakdownType: parsed.data.breakdownType,
+        vehicleId: parsed.data.vehicleId,
       }),
     });
+  } catch (error) {
+    try { respondError(res, error); } catch (unhandled) { next(unhandled); }
+  }
+}
+
+export async function postOperatorVehicleBreakdown(req, res, next) {
+  const parsedId = vehicleCodeSchema.safeParse(req.params.id);
+  const parsedBody = z.object({
+    breakdownType: z.enum(["midroute", "to_hub"]).optional().default("midroute"),
+    description: z.string().trim().max(500).optional().default(""),
+    isOutOfBattery: z.boolean().optional().default(false),
+  }).safeParse(req.body || {});
+  if (!parsedId.success || !parsedBody.success) {
+    return res.status(400).json({ error: "Thông tin báo hỏng phương tiện không hợp lệ." });
+  }
+  try {
+    const incident = await reportVehicleBreakdown(req.user.id, parsedId.data, parsedBody.data);
+    res.status(201).json({ incident });
+  } catch (error) {
+    try { respondError(res, error); } catch (unhandled) { next(unhandled); }
+  }
+}
+
+export async function postOperatorVehicleDivertCharging(req, res, next) {
+  const parsedId = vehicleCodeSchema.safeParse(req.params.id);
+  const parsedBody = divertChargingSchema.safeParse(req.body || {});
+  if (!parsedId.success || !parsedBody.success) {
+    return res.status(400).json({ error: "Thông tin chuyển hướng sạc phương tiện không hợp lệ." });
+  }
+  try {
+    const result = await divertVehicleToCharge(parsedId.data, {
+      operatorId: req.user.id,
+      targetHubId: parsedBody.data.targetHubId || null,
+    });
+    res.json(result);
   } catch (error) {
     try { respondError(res, error); } catch (unhandled) { next(unhandled); }
   }

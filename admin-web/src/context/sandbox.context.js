@@ -497,6 +497,7 @@ export function cloneLiveHubsToSandbox(liveHubs) {
       totalBikes: baseTotal,
       parking: Number(hub.parking ?? 8),
       chargers: Number(hub.chargers ?? 4),
+      occupiedExtraSlots: 0,
       tone: hub.tone || "mint",
       beforeCapacity: 0,
     };
@@ -575,7 +576,7 @@ function promoteSandboxChargingQueue(hub) {
     (e) => e.status === "queued_charging" && e.targetHubId === hub.id,
   );
   if (!queued.length) return;
-  const highDemand = (hub.totalBikes / Math.max(1, (hub.totalBikes + hub.parking + hub.chargers))) > 0.70;
+  const highDemand = hubCapacity(hub) > 70;
   queued.sort((a, b) => compareSandboxChargingPriority(a, b, highDemand));
   const next = queued[0];
   hub.chargers = Math.max(0, hub.chargers - 1);
@@ -609,6 +610,7 @@ function promoteWaitingBikeQueue(hub) {
   if (destHubObj && destHubObj.parking > 0) {
     destHubObj.parking -= 1;
     waiting.destinationSlotHeld = true;
+    waiting.heldSlotKind = "parking";
   }
   const routeObj = buildRoadRouteForEntity(
     { lat: hub.latitude, lng: hub.longitude, nodeIndex: sandboxRuntime.hubNodeMap.get(hub.id) },
@@ -687,6 +689,7 @@ export function spawnEntitiesInRadius({
     let vehicleCode = "";
     let serviceName = "";
     let destinationSlotHeld = false;
+    let heldSlotKind = null;
     let routeObj = null;
 
     if (normalizedKind === "rental") {
@@ -730,9 +733,11 @@ export function spawnEntitiesInRadius({
       if (dHub.parking > 0) {
         dHub.parking -= 1;
         destinationSlotHeld = true;
+        heldSlotKind = "parking";
       } else if (dHub.chargers > 0) {
         dHub.chargers -= 1;
         destinationSlotHeld = true;
+        heldSlotKind = "charger";
       }
     }
 
@@ -759,6 +764,7 @@ export function spawnEntitiesInRadius({
       finalTargetHubId: dHub?.id || "metro",
       finalTargetHubName: dHub?.name || "Ga Metro ĐHQG",
       destinationSlotHeld,
+      heldSlotKind,
       routeDistanceKm: routeObj.distanceKm,
       expectedDurationMinutes: timeoutMinutes,
       elapsedTicks: 0,
@@ -849,12 +855,12 @@ export async function loadPresetScenarioIntoSandbox(scenarioId, liveHubs) {
       metro.chargers = 2;
     }
     if (services) {
-      services.totalBikes = 3;
-      services.bikes = 3;
-      services.parking = 10;
+      services.totalBikes = 2;
+      services.bikes = 2;
+      services.parking = 11;
       services.chargers = 4;
     }
-    addSandboxLog("Kịch bản: Cao điểm sáng tại Ga Metro ĐHQG (tải 82%), 12 sinh viên mượn xe di chuyển về Khu dịch vụ trung tâm (tải 18%).", "info");
+    addSandboxLog("Kịch bản: Cao điểm sáng tại Ga Metro ĐHQG (tải 90%), 12 sinh viên mượn xe di chuyển về Khu dịch vụ trung tâm (tải 15%).", "info");
   }
 
   const sp = scenario.defaultSpawn;
@@ -883,15 +889,27 @@ export function runIsolatedSandboxSimulation(scenarioId, liveHubs) {
   if (!sandboxRuntime.initialized || sandboxRuntime.selectedScenarioId !== scenarioId) {
     loadPresetScenarioIntoSandbox(scenarioId, liveHubs);
   }
+  const { byHubId } = computeSandboxHubMetrics();
   return {
     scenarioId: sandboxRuntime.selectedScenarioId,
     timestamp: new Date().toLocaleTimeString("vi-VN"),
     simulatedHubs: sandboxRuntime.hubs.map((h) => ({
       ...h,
-      simulatedCapacity: hubCapacity(h),
+      simulatedCapacity: byHubId.get(h.id)?.cap ?? hubCapacity(h),
     })),
     recommendation: sandboxRuntime.recommendation,
   };
+}
+
+function releaseEntityHeldSlot(entity) {
+  if (!entity.destinationSlotHeld) return;
+  const oldHub = sandboxRuntime.hubs.find((h) => h.id === entity.targetHubId);
+  if (oldHub) {
+    if (entity.heldSlotKind === "charger") oldHub.chargers += 1;
+    else oldHub.parking += 1;
+  }
+  entity.destinationSlotHeld = false;
+  entity.heldSlotKind = null;
 }
 
 function computeSandboxHubMetrics() {
@@ -908,8 +926,9 @@ function computeSandboxHubMetrics() {
   }
 
   const incomingRentalByHub = new Map();
-  const unheldRentalByHub = new Map();
-  const unheldPersonalByHub = new Map();
+  const incomingPersonalByHub = new Map();
+  const heldIncomingByHub = new Map();
+  const unheldIncomingByHub = new Map();
 
   for (const entity of sandboxRuntime.entities) {
     if (!entity.targetHubId) continue;
@@ -921,49 +940,83 @@ function computeSandboxHubMetrics() {
         entity.targetHubId,
         (incomingRentalByHub.get(entity.targetHubId) || 0) + 1,
       );
-      if (!entity.destinationSlotHeld && entity.status !== "low_battery") {
-        unheldRentalByHub.set(
+      if (entity.destinationSlotHeld && entity.heldSlotKind !== "charger") {
+        heldIncomingByHub.set(
           entity.targetHubId,
-          (unheldRentalByHub.get(entity.targetHubId) || 0) + 1,
+          (heldIncomingByHub.get(entity.targetHubId) || 0) + 1,
+        );
+      } else {
+        unheldIncomingByHub.set(
+          entity.targetHubId,
+          (unheldIncomingByHub.get(entity.targetHubId) || 0) + 1,
         );
       }
-    } else if (entity.kind === "parking" && !entity.destinationSlotHeld) {
-      unheldPersonalByHub.set(
+    } else if (entity.kind === "parking" && entity.status !== "low_battery") {
+      incomingPersonalByHub.set(
         entity.targetHubId,
-        (unheldPersonalByHub.get(entity.targetHubId) || 0) + 1,
+        (incomingPersonalByHub.get(entity.targetHubId) || 0) + 1,
+      );
+      if (entity.destinationSlotHeld && entity.heldSlotKind !== "charger") {
+        heldIncomingByHub.set(
+          entity.targetHubId,
+          (heldIncomingByHub.get(entity.targetHubId) || 0) + 1,
+        );
+      } else {
+        unheldIncomingByHub.set(
+          entity.targetHubId,
+          (unheldIncomingByHub.get(entity.targetHubId) || 0) + 1,
+        );
+      }
+    } else if (entity.kind === "charging" && entity.status === "broken" && entity.destinationSlotHeld && entity.heldSlotKind !== "charger") {
+      incomingPersonalByHub.set(
+        entity.targetHubId,
+        (incomingPersonalByHub.get(entity.targetHubId) || 0) + 1,
+      );
+      heldIncomingByHub.set(
+        entity.targetHubId,
+        (heldIncomingByHub.get(entity.targetHubId) || 0) + 1,
       );
     }
   }
 
   const byHubId = new Map();
   const list = sandboxRuntime.hubs.map((h) => {
+    const stationedShared = Math.max(0, Number(h.totalBikes ?? h.bikes ?? 0));
+    const stationedExtra = Math.max(0, Number(h.occupiedExtraSlots ?? 0));
     const incomingDispatch = incomingDispatchByHub.get(h.id) || 0;
     const incomingRental = incomingRentalByHub.get(h.id) || 0;
-    const incoming = incomingDispatch + incomingRental;
-    const unheldRental = unheldRentalByHub.get(h.id) || 0;
-    const unheldIncomingPersonal = unheldPersonalByHub.get(h.id) || 0;
+    const incomingPersonal = incomingPersonalByHub.get(h.id) || 0;
+    const incoming = incomingDispatch + incomingRental + incomingPersonal;
 
-    const effectiveBikes = Math.max(0, Number(h.totalBikes ?? h.bikes ?? 0)) + incoming;
-    const effectiveParking = Math.max(0, Number(h.parking ?? 0) - unheldRental);
+    const heldIncoming = incomingDispatch + (heldIncomingByHub.get(h.id) || 0);
+    const unheldIncoming = unheldIncomingByHub.get(h.id) || 0;
+
+    const rawParking = Math.max(0, Number(h.parking ?? 0));
+    const effectiveParking = Math.max(0, rawParking - unheldIncoming);
     const chargers = Math.max(0, Number(h.chargers ?? 0));
-    const projectedParkingAfterPersonal = Math.max(0, effectiveParking - unheldIncomingPersonal);
-    const totalSlots = Math.max(1, effectiveBikes + projectedParkingAfterPersonal + chargers);
-    const cap = Math.round((effectiveBikes / totalSlots) * 100);
+
+    const occupiedSlots = stationedShared + stationedExtra + incoming;
+    const totalSharedBikes = stationedShared + incomingDispatch + incomingRental;
+    const totalSlots = Math.max(1, stationedShared + stationedExtra + heldIncoming + rawParking);
+    const cap = Math.min(100, Math.round((occupiedSlots / totalSlots) * 100));
 
     const view = {
       ...h,
       bikes: Math.max(0, Number(h.bikes ?? 0)),
       dispatchBikes: Math.max(0, Number(h.bikes ?? 0)),
-      totalBikes: effectiveBikes,
+      totalBikes: occupiedSlots,
+      occupiedSlots,
+      totalSharedBikes,
       parking: effectiveParking,
       chargers,
       incoming,
       incomingDispatch,
       incomingRental,
-      unheldIncomingPersonal,
+      incomingPersonal,
+      unheldIncomingPersonal: 0,
       totalSlots,
-      currentVehicles: effectiveBikes,
-      freeParking: projectedParkingAfterPersonal,
+      currentVehicles: occupiedSlots,
+      freeParking: effectiveParking,
       availableVehicles: Math.max(0, Number(h.bikes ?? 0)),
       cap,
     };
@@ -1126,7 +1179,7 @@ function stepSandboxDispatches() {
             dispatch.vehicles.reduce((sum, v) => sum + v.battery, 0) / Math.max(1, dispatch.vehicles.length),
           );
           const lowBatArrived = dispatch.vehicles.filter((v) => v.battery < 20).length;
-          const destCap = dest ? hubCapacity(dest) : 0;
+          const destCap = dest ? (computeSandboxHubMetrics().byHubId.get(dest.id)?.cap ?? hubCapacity(dest)) : 0;
           addSandboxLog(
             `✅ Điều phối ảo ${dispatch.code} hoàn tất: ${dispatch.arrivedCount}/${dispatch.quantity} xe đã đến ${dispatch.destinationName} (tải hiện tại ${destCap}%, pin TB còn ${avgBattery}%${lowBatArrived ? `, ${lowBatArrived} xe pin yếu cần sạc` : ""}).`,
             lowBatArrived ? "warning" : "info",
@@ -1160,6 +1213,7 @@ function stepSandboxEntities() {
         if (hub) {
           hub.chargers += 1;
           if (wasRentedBike) {
+            if (hub.parking > 0) hub.parking -= 1;
             hub.totalBikes += 1;
             hub.bikes += 1;
             promoteWaitingBikeQueue(hub);
@@ -1183,11 +1237,7 @@ function stepSandboxEntities() {
       entity.battery = Math.max(0, entity.battery - 1);
       if (entity.battery === 0) {
         entity.status = "out_of_battery";
-        if (entity.destinationSlotHeld) {
-          const oldHub = sandboxRuntime.hubs.find((h) => h.id === entity.targetHubId);
-          if (oldHub) oldHub.parking += 1;
-          entity.destinationSlotHeld = false;
-        }
+        releaseEntityHeldSlot(entity);
         addSandboxLog(`${entity.accountName} (${entity.vehicleCode}) cạn pin 0% trên đường, dừng xe an toàn chờ đội vận hành thu hồi về Hub gần nhất (không trừ điểm uy tín).`, "danger");
         continue;
       } else if (entity.battery < 20 && entity.status === "moving") {
@@ -1245,9 +1295,7 @@ function redirectEntityToNearestHub(entity, mode, explicitHub = null) {
   if (!newHub) return;
 
   if (entity.destinationSlotHeld && entity.targetHubId !== newHub.id) {
-    const oldHub = sandboxRuntime.hubs.find((h) => h.id === entity.targetHubId);
-    if (oldHub) oldHub.parking += 1;
-    entity.destinationSlotHeld = false;
+    releaseEntityHeldSlot(entity);
   }
 
   if (!entity.destinationSlotHeld) {
@@ -1255,13 +1303,16 @@ function redirectEntityToNearestHub(entity, mode, explicitHub = null) {
       if (newHub.parking > 0) {
         newHub.parking -= 1;
         entity.destinationSlotHeld = true;
+        entity.heldSlotKind = "parking";
       } else if (newHub.chargers > 0) {
         newHub.chargers -= 1;
         entity.destinationSlotHeld = true;
+        entity.heldSlotKind = "charger";
       }
     } else if (newHub.parking > 0) {
       newHub.parking -= 1;
       entity.destinationSlotHeld = true;
+      entity.heldSlotKind = "parking";
     }
   }
 
@@ -1291,9 +1342,16 @@ function handleEntityArrivalAtHub(entity) {
 
   // Trường hợp 1: Xe gặp sự cố hỏng về trạm đã tới nơi
   if (entity.status === "broken") {
+    if (entity.heldSlotKind !== "charger") {
+      if (!entity.destinationSlotHeld && hub.parking > 0) {
+        hub.parking -= 1;
+      }
+      hub.occupiedExtraSlots = (hub.occupiedExtraSlots || 0) + 1;
+    }
     entity.status = "arrived";
     entity.phase = "completed";
     entity.destinationSlotHeld = false;
+    entity.heldSlotKind = null;
     addSandboxLog(`${entity.accountName} đã đưa xe hỏng ${entity.vehicleCode} vào ô khẩn cấp tại ${hub.name}, chờ kỹ thuật viên xử lý.`, "warning");
     return;
   }
@@ -1319,6 +1377,7 @@ function handleEntityArrivalAtHub(entity) {
       if (destHub && destHub.parking > 0) {
         destHub.parking -= 1;
         entity.destinationSlotHeld = true;
+        entity.heldSlotKind = "parking";
       }
 
       // Lộ trình từ Hub nguồn tới Hub đích qua Dijkstra OSM
@@ -1351,10 +1410,7 @@ function handleEntityArrivalAtHub(entity) {
 
   // Trường hợp 3: Sinh viên hoặc xe có nhu cầu sạc (charging hoặc low_battery)
   if (entity.kind === "charging" || entity.battery < 20 || entity.status === "low_battery") {
-    if (entity.destinationSlotHeld) {
-      hub.parking += 1;
-      entity.destinationSlotHeld = false;
-    }
+    releaseEntityHeldSlot(entity);
     if (hub.chargers > 0) {
       hub.chargers = Math.max(0, hub.chargers - 1);
       entity.status = "charging";
@@ -1374,10 +1430,14 @@ function handleEntityArrivalAtHub(entity) {
 
   // Trường hợp 4: Sinh viên trả xe dùng chung tại Hub đích (rental)
   if (entity.kind === "rental" && entity.phase === "riding_to_dest") {
-    if (entity.destinationSlotHeld) {
+    if (entity.destinationSlotHeld && entity.heldSlotKind !== "charger") {
       entity.destinationSlotHeld = false;
-    } else if (hub.parking > 0) {
-      hub.parking = Math.max(0, hub.parking - 1);
+      entity.heldSlotKind = null;
+    } else {
+      releaseEntityHeldSlot(entity);
+      if (hub.parking > 0) {
+        hub.parking = Math.max(0, hub.parking - 1);
+      }
     }
     // Trả xe vào Hub đích: +1 xe vào Hub đích (bảo toàn phương tiện hệ thống)
     hub.totalBikes += 1;
@@ -1400,8 +1460,19 @@ function handleEntityArrivalAtHub(entity) {
 
   // Trường hợp 5: Gửi xe cá nhân vào ô đỗ Hub đích (parking)
   if (entity.kind === "parking") {
+    if (entity.destinationSlotHeld && entity.heldSlotKind !== "charger") {
+      entity.destinationSlotHeld = false;
+      entity.heldSlotKind = null;
+      hub.occupiedExtraSlots = (hub.occupiedExtraSlots || 0) + 1;
+      entity.status = "arrived";
+      entity.phase = "completed";
+      entity.trustScore = Math.min(100, entity.trustScore + 2);
+      addSandboxLog(`${entity.accountName} đã gửi xe cá nhân ${entity.vehicleCode} vào ô đỗ tại ${hub.name} (+2đ uy tín).`, "info");
+      return;
+    }
     if (hub.parking > 0) {
       hub.parking = Math.max(0, hub.parking - 1);
+      hub.occupiedExtraSlots = (hub.occupiedExtraSlots || 0) + 1;
       entity.status = "arrived";
       entity.phase = "completed";
       entity.trustScore = Math.min(100, entity.trustScore + 2);
@@ -1473,11 +1544,7 @@ export function updateSandboxEntity(entityId, changes) {
   if (changes.status !== undefined) {
     if (changes.status === "expired_penalty" || changes.status === "expired_timeout") {
       // NIFR-04: Quá hạn giữ chỗ -> thu hồi ô đỗ đã giữ trước, trừ 20 điểm uy tín
-      if (entity.destinationSlotHeld) {
-        const destHub = sandboxRuntime.hubs.find((h) => h.id === entity.targetHubId);
-        if (destHub) destHub.parking += 1;
-        entity.destinationSlotHeld = false;
-      }
+      releaseEntityHeldSlot(entity);
       entity.trustScore = Math.max(0, entity.trustScore - 20);
       if (entity.trustScore <= 20) {
         entity.status = "rejected_trust";
@@ -1489,19 +1556,11 @@ export function updateSandboxEntity(entityId, changes) {
     } else {
       entity.status = changes.status;
       if (entity.status === "broken_midroute") {
-        if (entity.destinationSlotHeld) {
-          const oldHub = sandboxRuntime.hubs.find((h) => h.id === entity.targetHubId);
-          if (oldHub) oldHub.parking += 1;
-          entity.destinationSlotHeld = false;
-        }
+        releaseEntityHeldSlot(entity);
         addSandboxLog(`Đã gán sự cố Hỏng giữa đường cho ${entity.accountName} (${entity.vehicleCode}), phương tiện dừng an toàn trên đường chờ xe cứu hộ thu hồi (không trừ điểm uy tín).`, "danger");
       } else if (entity.status === "out_of_battery") {
         entity.battery = 0;
-        if (entity.destinationSlotHeld) {
-          const oldHub = sandboxRuntime.hubs.find((h) => h.id === entity.targetHubId);
-          if (oldHub) oldHub.parking += 1;
-          entity.destinationSlotHeld = false;
-        }
+        releaseEntityHeldSlot(entity);
         addSandboxLog(`Đã gán sự cố Hết pin (0%) trên đường cho ${entity.accountName} (${entity.vehicleCode}), dừng xe chờ thu hồi (không trừ điểm uy tín).`, "danger");
       } else if (entity.status === "broken") {
         redirectEntityToNearestHub(entity, "broken");
@@ -1526,13 +1585,12 @@ export function updateSandboxEntity(entityId, changes) {
     const destHub = sandboxRuntime.hubs.find((h) => h.id === changes.targetHubId);
     if (destHub) {
       if (entity.destinationSlotHeld && entity.targetHubId !== destHub.id) {
-        const oldHub = sandboxRuntime.hubs.find((h) => h.id === entity.targetHubId);
-        if (oldHub) oldHub.parking += 1;
-        entity.destinationSlotHeld = false;
+        releaseEntityHeldSlot(entity);
       }
       if (!entity.destinationSlotHeld && destHub.parking > 0) {
         destHub.parking -= 1;
         entity.destinationSlotHeld = true;
+        entity.heldSlotKind = "parking";
       }
       entity.targetHubId = destHub.id;
       entity.targetHubName = destHub.name;
@@ -2042,7 +2100,7 @@ export function syncSandboxLayersAndDOM() {
         fillOpacity: 1,
       });
       marker.bindPopup(
-        `<strong>${escapeHtml(hub.name)}</strong><br>Mức lấp đầy: <b>${cap}%</b>${incoming > 0 ? ` <small>(gồm +${incoming} xe đang đến)</small>` : ""}<br>${hub.bikes} xe sẵn sàng · ${hub.parking} ô đỗ · ${hub.chargers} trụ sạc`,
+        `<strong>${escapeHtml(hub.name)}</strong><br>Mức lấp đầy: <b>${cap}%</b>${incoming > 0 ? ` <small>(gồm +${incoming} xe đang đến)</small>` : ""}<br>${hub.bikes} xe sẵn sàng · ${m ? m.parking : hub.parking} ô đỗ · ${hub.chargers} trụ sạc`,
       );
       marker.addTo(hubLayerGroup);
     }
@@ -2214,7 +2272,7 @@ function updateSandboxDOMPanels() {
               </div>
             </div>
             <div class="sim-hub-metric">
-              <span>Ô đỗ: <b>${hub.parking}</b></span>
+              <span>Ô đỗ: <b>${m ? m.parking : hub.parking}</b></span>
               <div>
                 <button type="button" class="sim-mini-btn" data-action="sim-hub-adjust" data-hub="${hub.id}" data-field="parking" data-delta="-1">−</button>
                 <button type="button" class="sim-mini-btn" data-action="sim-hub-adjust" data-hub="${hub.id}" data-field="parking" data-delta="1">+</button>

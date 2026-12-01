@@ -19,12 +19,16 @@ const roadRouteSchema = z.union([
 
 const HUB_INVENTORY_QUERY = `
   WITH stationed AS (
-    SELECT hub_id,
-      count(*) FILTER (WHERE status = 'ready' AND battery > 50)::int AS available_vehicles,
-      count(*) FILTER (WHERE status = 'ready' AND battery >= 20)::int AS dispatchable_vehicles,
-      count(*) FILTER (WHERE status NOT IN ('in_use', 'in_transit'))::int AS stationed_vehicles
-    FROM vehicles
-    GROUP BY hub_id
+    SELECT v.hub_id,
+      count(*) FILTER (WHERE v.status = 'ready' AND v.battery > 50)::int AS available_vehicles,
+      count(*) FILTER (WHERE v.status = 'ready' AND v.battery >= 20)::int AS dispatchable_vehicles,
+      count(*) FILTER (WHERE v.status NOT IN ('in_use', 'in_transit'))::int AS stationed_vehicles
+    FROM vehicles v
+    WHERE v.hub_id IS NOT NULL
+      AND NOT EXISTS (
+        SELECT 1 FROM trips t WHERE t.vehicle_id = v.id AND t.ended_at IS NULL
+      )
+    GROUP BY v.hub_id
   ),
   incoming_dsp AS (
     SELECT d.destination_hub_id AS hub_id, count(dv.vehicle_id)::int AS cnt
@@ -35,23 +39,63 @@ const HUB_INVENTORY_QUERY = `
     GROUP BY d.destination_hub_id
   ),
   incoming_trp AS (
-    SELECT t.destination_hub_id AS hub_id, count(t.id)::int AS cnt
+    SELECT t.destination_hub_id AS hub_id,
+      count(t.id)::int AS cnt,
+      count(t.id) FILTER (WHERE NOT t.destination_parking_held)::int AS unheld_cnt
     FROM trips t
     JOIN vehicles v ON v.id = t.vehicle_id
-    WHERE t.ended_at IS NULL AND v.status = 'in_use'
+    WHERE t.ended_at IS NULL AND v.status IN ('in_use', 'maintenance')
     GROUP BY t.destination_hub_id
+  ),
+  incoming_res AS (
+    SELECT target_hub_id AS hub_id,
+      count(*)::int AS cnt,
+      count(*) FILTER (WHERE resource_kind = 'parking')::int AS personal_cnt
+    FROM (
+      SELECT destination_hub_id AS target_hub_id, resource_kind
+      FROM reservations
+      WHERE status = 'held' AND expires_at > now()
+        AND resource_kind = 'vehicle' AND destination_parking_held = true
+        AND destination_hub_id IS NOT NULL
+      UNION ALL
+      SELECT hub_id AS target_hub_id, resource_kind
+      FROM reservations
+      WHERE status = 'held' AND expires_at > now()
+        AND resource_kind = 'parking'
+    ) r
+    GROUP BY target_hub_id
   )
   SELECT h.id, h.name, h.area, h.latitude, h.longitude,
-    h.free_parking, h.free_chargers,
+    GREATEST(0, h.free_parking - COALESCE(itrp.unheld_cnt, 0))::int AS free_parking,
+    h.free_chargers,
     COALESCE(s.available_vehicles, 0)::int AS available_vehicles,
     COALESCE(s.dispatchable_vehicles, 0)::int AS dispatchable_vehicles,
     COALESCE(s.stationed_vehicles, 0)::int AS stationed_vehicles,
-    (COALESCE(idsp.cnt, 0) + COALESCE(itrp.cnt, 0))::int AS incoming_vehicles,
-    (COALESCE(s.stationed_vehicles, 0) + COALESCE(idsp.cnt, 0) + COALESCE(itrp.cnt, 0))::int AS total_vehicles
+    (COALESCE(idsp.cnt, 0) + COALESCE(itrp.cnt, 0) + COALESCE(ires.cnt, 0))::int AS incoming_vehicles,
+    (
+      COALESCE(s.stationed_vehicles, 0)
+      + COALESCE(idsp.cnt, 0)
+      + COALESCE(itrp.cnt, 0)
+      + COALESCE(ires.cnt, 0)
+    )::int AS total_vehicles,
+    (
+      COALESCE(s.stationed_vehicles, 0)
+      + COALESCE(idsp.cnt, 0)
+      + COALESCE(itrp.cnt, 0)
+      + (COALESCE(ires.cnt, 0) - COALESCE(ires.personal_cnt, 0))
+    )::int AS total_shared_vehicles,
+    (
+      COALESCE(s.stationed_vehicles, 0)
+      + COALESCE(idsp.cnt, 0)
+      + (COALESCE(itrp.cnt, 0) - COALESCE(itrp.unheld_cnt, 0))
+      + COALESCE(ires.cnt, 0)
+      + h.free_parking
+    )::int AS total_parking_slots
   FROM hubs h
   LEFT JOIN stationed s ON s.hub_id = h.id
   LEFT JOIN incoming_dsp idsp ON idsp.hub_id = h.id
   LEFT JOIN incoming_trp itrp ON itrp.hub_id = h.id
+  LEFT JOIN incoming_res ires ON ires.hub_id = h.id
   ORDER BY h.name
 `;
 

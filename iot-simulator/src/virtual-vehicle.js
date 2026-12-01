@@ -91,6 +91,7 @@ client.on("connect", () => {
     "hubly/charging/command/start/+",
     "hubly/dispatch/start",
     "hubly/dispatch/cancel/+",
+    "hubly/dispatch/vehicle-update",
   ], { qos: 1 }, (error) => {
     if (error) process.stderr.write(`Command subscribe failed: ${error.message}\n`);
   });
@@ -211,6 +212,80 @@ client.on("message", (topic, message) => {
       if (vehicle.inTransit?.dispatchId === dispatchId) {
         vehicle.inTransit = null;
       }
+    }
+    return;
+  }
+
+  // 4. Lệnh dừng khẩn cấp hoặc chuyển hướng giữa đường cho từng xe (hỏng xe / cạn pin / chuyển hướng đi sạc)
+  if (topicStr === "hubly/dispatch/vehicle-update") {
+    try {
+      const cmd = JSON.parse(message.toString());
+      const vehicle = vehicles.find((v) => v.id === cmd.vehicleId);
+      const oldId = cmd.dispatchId || cmd.oldDispatchId || vehicle?.inTransit?.dispatchId;
+
+      if (oldId && activeDispatches.has(oldId)) {
+        const oldDsp = activeDispatches.get(oldId);
+        oldDsp.vehicleIds.delete(cmd.vehicleId);
+        oldDsp.arrivedVehicleIds.delete(cmd.vehicleId);
+        if (oldDsp.vehicleIds.size === 0) {
+          activeDispatches.delete(oldId);
+        } else if (oldDsp.arrivedVehicleIds.size >= oldDsp.vehicleIds.size) {
+          client.publish(
+            "hubly/dispatch/arrived",
+            JSON.stringify({
+              dispatchId: oldId,
+              destinationHubId: oldDsp.destinationHubId,
+              vehicleIds: Array.from(oldDsp.vehicleIds),
+            }),
+            { qos: 1 },
+          );
+          activeDispatches.delete(oldId);
+        }
+      }
+
+      if (!vehicle) return;
+
+      if (cmd.action === "stop") {
+        vehicle.inTransit = null;
+        process.stdout.write(`Simulator: Vehicle ${vehicle.id} stopped mid-route due to breakdown/incident.\n`);
+      } else if (cmd.action === "reroute" && cmd.newDispatchId && Array.isArray(cmd.waypoints) && cmd.waypoints.length > 1) {
+        let totalDistanceKm = 0;
+        const segments = [];
+        for (let i = 0; i < cmd.waypoints.length - 1; i += 1) {
+          const len = haversineDist(cmd.waypoints[i], cmd.waypoints[i + 1]);
+          totalDistanceKm += len;
+          segments.push({ from: cmd.waypoints[i], to: cmd.waypoints[i + 1], len, cum: totalDistanceKm });
+        }
+        if (totalDistanceKm === 0) totalDistanceKm = 0.001;
+        const capacityRatio = 0.75 / (vehicle.batteryCapacityKwh || 0.75);
+        const totalTripDrain = Math.max(
+          2,
+          Math.round(totalDistanceKm * capacityRatio * DRAIN_PERCENT_PER_KM),
+        );
+        activeDispatches.set(cmd.newDispatchId, {
+          dispatchId: cmd.newDispatchId,
+          vehicleIds: new Set([vehicle.id]),
+          arrivedVehicleIds: new Set(),
+          destinationHubId: cmd.destinationHubId,
+          destination: cmd.waypoints[cmd.waypoints.length - 1],
+        });
+        vehicle.inTransit = {
+          dispatchId: cmd.newDispatchId,
+          sourceHubId: cmd.sourceHubId || "divert",
+          destinationHubId: cmd.destinationHubId,
+          waypoints: cmd.waypoints,
+          segments,
+          totalDistanceKm,
+          destination: cmd.waypoints[cmd.waypoints.length - 1],
+          startTime: Date.now(),
+          durationMs: cmd.durationMs || 20_000,
+          startBattery: vehicle.battery,
+          totalTripDrain,
+        };
+        process.stdout.write(`Simulator: Vehicle ${vehicle.id} rerouted mid-transit -> ${cmd.destinationHubId} (${totalDistanceKm.toFixed(2)} km)\n`);
+      }
+    } catch (error) {
+      process.stderr.write(`Rejected malformed dispatch vehicle-update command: ${error.message}\n`);
     }
   }
 });
