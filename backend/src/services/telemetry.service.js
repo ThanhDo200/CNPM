@@ -28,11 +28,18 @@ export async function acceptTelemetry(vehicleId, payload) {
   let shouldDivertTransit = false;
   let shouldTriggerOutOfBattery = false;
   let explicitBreakdownType = null;
+  let effectiveLat = payload.latitude;
+  let effectiveLng = payload.longitude;
 
   try {
     await client.query("BEGIN");
     const vehicle = await client.query(
-      "SELECT id, hub_id, status, battery, battery_capacity_kwh FROM vehicles WHERE id = $1 FOR UPDATE",
+      `SELECT v.id, v.hub_id, v.latitude, v.longitude, v.status, v.battery, v.battery_capacity_kwh,
+              h.latitude AS hub_lat, h.longitude AS hub_lng
+       FROM vehicles v
+       LEFT JOIN hubs h ON h.id = v.hub_id
+       WHERE v.id = $1
+       FOR UPDATE OF v`,
       [vehicleId],
     );
     if (!vehicle.rowCount) {
@@ -44,10 +51,22 @@ export async function acceptTelemetry(vehicleId, payload) {
     const previousBattery = Number(vehRow.battery);
     const previouslyEligible = previousStatus === "ready" && previousBattery > 50;
 
+    // Không cho nhịp standby tĩnh (inMotion = false) từ iot-simulator ghi đè tọa độ thật của xe đã đổi Hub / đang đi
+    if (payload.inMotion === false) {
+      if (vehRow.hub_id && !["in_use", "in_transit"].includes(previousStatus)
+        && vehRow.hub_lat !== null && vehRow.hub_lng !== null) {
+        effectiveLat = Number(vehRow.hub_lat);
+        effectiveLng = Number(vehRow.hub_lng);
+      } else if (vehRow.latitude !== null && vehRow.longitude !== null) {
+        effectiveLat = Number(vehRow.latitude);
+        effectiveLng = Number(vehRow.longitude);
+      }
+    }
+
     await client.query(
       `INSERT INTO vehicle_telemetry (vehicle_id, latitude, longitude, battery)
        VALUES ($1, $2, $3, $4)`,
-      [vehicleId, payload.latitude, payload.longitude, payload.battery],
+      [vehicleId, effectiveLat, effectiveLng, payload.battery],
     );
     await client.query(
       `UPDATE vehicles SET latitude = $2, longitude = $3, battery = $4,
@@ -58,7 +77,7 @@ export async function acceptTelemetry(vehicleId, payload) {
        END,
        updated_at = now()
        WHERE id = $1`,
-      [vehicleId, payload.latitude, payload.longitude, payload.battery],
+      [vehicleId, effectiveLat, effectiveLng, payload.battery],
     );
 
     const newStatus = ["reserved", "in_use", "in_transit", "charging", "maintenance", "offline"].includes(previousStatus)
@@ -143,8 +162,8 @@ export async function acceptTelemetry(vehicleId, payload) {
     }).catch(() => {});
   } else if (shouldDivertTransit) {
     const rec = await findChargingRecommendation({
-      latitude: payload.latitude,
-      longitude: payload.longitude,
+      latitude: effectiveLat,
+      longitude: effectiveLng,
     }).catch(() => null);
     if (rec?.hub?.id) {
       await divertVehicleToCharge(vehicleId, {

@@ -1,5 +1,6 @@
 import { hubCapacity, statusForHub, findBestDispatchPlan } from "/shared/ui/hub-card.js";
 import { showToast } from "/shared/services/state.service.js";
+import { loadLeaflet } from "/shared/services/road-map-ui.service.js";
 
 export const SCENARIOS = [
   {
@@ -127,7 +128,6 @@ const SANDBOX_TICK_MS = 420;
 const DISPATCH_DRAIN_PERCENT_PER_KM = 8.0; // Tham chiếu trực tiếp theo iot-simulator/config.json
 const DISPATCH_CONVOY_STAGGER_MS = 2200; // Giãn nhịp xuất phát giữa các xe trong cùng đoàn điều chuyển
 
-let sandboxLeafletPromise;
 let roadGraphPromise;
 let sandboxMap;
 let sandboxMapElement;
@@ -140,22 +140,6 @@ let dragPreviewCircle;
 let dragStartLatLng;
 let simulationInterval;
 const activeDispatchMarkers = new Map();
-
-function loadLeaflet() {
-  if (window.L) return Promise.resolve(window.L);
-  if (sandboxLeafletPromise) return sandboxLeafletPromise;
-  sandboxLeafletPromise = new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = "/shared/vendor/leaflet/leaflet.js";
-    script.onload = () => resolve(window.L);
-    script.onerror = () => {
-      sandboxLeafletPromise = undefined;
-      reject(new Error("Không tải được thư viện bản đồ."));
-    };
-    document.head.appendChild(script);
-  });
-  return sandboxLeafletPromise;
-}
 
 async function ensureRoadGraphLoaded() {
   if (sandboxRuntime.roadGraph) return sandboxRuntime.roadGraph;
@@ -514,13 +498,35 @@ export function cloneLiveHubsToSandbox(liveHubs) {
   }
 }
 
+function sandboxRoadDistanceMeters(origin, hub) {
+  const graph = sandboxRuntime.roadGraph;
+  if (graph?.nodes?.length && hub) {
+    const startNode = Number.isInteger(origin?.nodeIndex)
+      ? origin.nodeIndex
+      : findNearestValidRoadNode({ lat: origin.lat, lng: origin.lng }, graph);
+    let destNode = sandboxRuntime.hubNodeMap.get(hub.id);
+    if (destNode === undefined) {
+      destNode = findNearestValidRoadNode({ lat: hub.latitude, lng: hub.longitude }, graph);
+      sandboxRuntime.hubNodeMap.set(hub.id, destNode);
+    }
+    const route = shortestOsmRoadPath(startNode, destNode, graph);
+    if (route && Number.isFinite(route.distanceKm)) {
+      const [sLat, sLng] = graph.nodes[startNode];
+      const [dLat, dLng] = graph.nodes[destNode];
+      const snapMeters = haversineMeters(origin, { lat: sLat, lng: sLng })
+        + haversineMeters({ lat: hub.latitude, lng: hub.longitude }, { lat: dLat, lng: dLng });
+      return route.distanceKm * 1000 + snapMeters;
+    }
+  }
+  return haversineMeters(origin, { lat: hub.latitude, lng: hub.longitude });
+}
+
 function chooseNearestHub(origin) {
   const hubs = sandboxRuntime.hubs;
   if (!hubs.length) return null;
   return hubs
     .slice()
-    .sort((a, b) => haversineMeters(origin, { lat: a.latitude, lng: a.longitude })
-      - haversineMeters(origin, { lat: b.latitude, lng: b.longitude }))[0];
+    .sort((a, b) => sandboxRoadDistanceMeters(origin, a) - sandboxRoadDistanceMeters(origin, b))[0];
 }
 
 function chooseDifferentHub(originHub) {
@@ -536,16 +542,14 @@ function chooseTargetHub(origin, preferredHubId, condition) {
     const pool = withChargers.length ? withChargers : hubs;
     return pool
       .slice()
-      .sort((a, b) => haversineMeters(origin, { lat: a.latitude, lng: a.longitude })
-        - haversineMeters(origin, { lat: b.latitude, lng: b.longitude }))[0];
+      .sort((a, b) => sandboxRoadDistanceMeters(origin, a) - sandboxRoadDistanceMeters(origin, b))[0];
   }
   if (condition === "broken") {
     const withSlots = hubs.filter((h) => h.parking > 0 || h.chargers > 0);
     const pool = withSlots.length ? withSlots : hubs;
     return pool
       .slice()
-      .sort((a, b) => haversineMeters(origin, { lat: a.latitude, lng: a.longitude })
-        - haversineMeters(origin, { lat: b.latitude, lng: b.longitude }))[0];
+      .sort((a, b) => sandboxRoadDistanceMeters(origin, a) - sandboxRoadDistanceMeters(origin, b))[0];
   }
   if (preferredHubId && preferredHubId !== "auto") {
     const found = hubs.find((h) => h.id === preferredHubId);
@@ -1480,11 +1484,11 @@ function handleEntityArrivalAtHub(entity) {
       return;
     }
 
-    // Hub hết chỗ đỗ: Tự động chuyển hướng sang Hub dự phòng
+    // Hub hết chỗ đỗ: Tự động chuyển hướng sang Hub dự phòng có quãng đường đường bộ ngắn nhất
     const altHub = sandboxRuntime.hubs
       .filter((h) => h.id !== hub.id && h.parking > 0)
-      .sort((a, b) => haversineMeters({ lat: entity.lat, lng: entity.lng }, { lat: a.latitude, lng: a.longitude })
-        - haversineMeters({ lat: entity.lat, lng: entity.lng }, { lat: b.latitude, lng: b.longitude }))[0];
+      .sort((a, b) => sandboxRoadDistanceMeters({ lat: entity.lat, lng: entity.lng }, a)
+        - sandboxRoadDistanceMeters({ lat: entity.lat, lng: entity.lng }, b))[0];
     if (altHub) {
       redirectEntityToNearestHub(entity, "moving", altHub);
       addSandboxLog(`${hub.name} đã kín chỗ! Tự động chuyển hướng xe cá nhân của ${entity.accountName} sang ${altHub.name}.`, "warning");

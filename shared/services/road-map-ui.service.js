@@ -11,17 +11,20 @@ let userLayers;
 let activeTileLayer;
 const activeVehicleMarkers = new Map();
 
-function loadLeaflet() {
+const LEAFLET_CDN_JS = "https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js";
+
+export function loadLeaflet() {
   if (window.L) return Promise.resolve(window.L);
   if (leafletPromise) return leafletPromise;
 
   leafletPromise = new Promise((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = "/shared/vendor/leaflet/leaflet.js";
+    script.src = LEAFLET_CDN_JS;
+    script.crossOrigin = "anonymous";
     script.onload = () => resolve(window.L);
     script.onerror = () => {
       leafletPromise = undefined;
-      reject(new Error("Không tải được thư viện bản đồ Leaflet."));
+      reject(new Error("Không tải được thư viện bản đồ Leaflet từ CDN."));
     };
     document.head.appendChild(script);
   });

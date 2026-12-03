@@ -42,7 +42,9 @@ function renderLowBatteryAlert(trip) {
   const hub = recommendation?.hub;
   const route = recommendation?.route;
   let message = "Đang tìm Hub có trụ sạc còn trống.";
-  if (hub && route) {
+  if (trip.chargeRequested) {
+    message = `Đã giữ lịch sạc ưu tiên và chuyển hướng đích đến về ${escapeHtml(trip.to)}${route ? ` · tuyến ${route.distanceKm.toFixed(2)} km` : ""}.`;
+  } else if (hub && route) {
     message = `Hub gần nhất: ${escapeHtml(hub.name)} · tuyến ${route.distanceKm.toFixed(2)} km · còn ${hub.freeChargers} trụ.`;
   } else if (hub) {
     message = `Hub gần nhất còn trụ: ${escapeHtml(hub.name)}, nhưng chưa tính được tuyến đường.`;

@@ -204,12 +204,25 @@ client.on("message", (topic, message) => {
     return;
   }
 
-  // 3. Lệnh hủy điều phối (Dispatch Cancel)
+  // 3. Lệnh hủy / kết thúc sớm điều phối (Dispatch Cancel / Manual Complete)
   if (topicStr.startsWith("hubly/dispatch/cancel/")) {
     const dispatchId = topicStr.split("/").at(-1);
+    let arrivedDestination = null;
+    if (message.length) {
+      try {
+        arrivedDestination = JSON.parse(message.toString())?.arrivedDestination || null;
+      } catch {
+        arrivedDestination = null;
+      }
+    }
     activeDispatches.delete(dispatchId);
     for (const vehicle of vehicles) {
       if (vehicle.inTransit?.dispatchId === dispatchId) {
+        if (arrivedDestination && Number.isFinite(arrivedDestination.latitude) && Number.isFinite(arrivedDestination.longitude)) {
+          vehicle.latitude = arrivedDestination.latitude;
+          vehicle.longitude = arrivedDestination.longitude;
+          if (arrivedDestination.hubId) vehicle.hubId = arrivedDestination.hubId;
+        }
         vehicle.inTransit = null;
       }
     }
@@ -303,8 +316,10 @@ const interval = setInterval(() => {
   for (const vehicle of vehicles) {
     if (chargingVehicleIds.has(vehicle.id)) continue;
 
+    const wasInTransit = Boolean(vehicle.inTransit);
+
     // Nếu xe đang đỗ tại trạm (không di chuyển), tiêu hao pin chế độ chờ (standby)
-    if (!vehicle.inTransit) {
+    if (!wasInTransit) {
       vehicle.ticks += 1;
       if (vehicle.ticks % vehicle.drainIntervalTicks === 0 && vehicle.battery > 5) {
         vehicle.battery -= 1;
@@ -375,6 +390,7 @@ const interval = setInterval(() => {
       latitude: lat,
       longitude: lon,
       battery: vehicle.battery,
+      inMotion: wasInTransit,
     };
 
     client.publish(

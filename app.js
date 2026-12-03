@@ -93,7 +93,8 @@ function mountVisibleMap() {
   const userLocation = state.userLocation
     || state.locationRecommendation?.origin
     || (state.roadRoute?.origin && !state.roadRoute.origin.hubId ? state.roadRoute.origin : null);
-  mountRoadMap(element, state.hubs, state.roadRoute, userLocation, state.vehicles).catch((error) => {
+  const visibleVehicles = state.role === "operator" ? (state.vehicles || []) : [];
+  mountRoadMap(element, state.hubs, state.roadRoute, userLocation, visibleVehicles).catch((error) => {
     console.error("Không thể tải bản đồ:", error);
     showToast(error.message || "Không thể tải bản đồ. Hãy kiểm tra kết nối Internet rồi thử lại.", "error");
   });
@@ -304,6 +305,9 @@ async function handleAction(button) {
       state.roadRoute = null;
       state.deviceEnrollment = null;
       state.pendingPersonalReserve = null;
+      state.vehicles = [];
+      state.dispatches = [];
+      state.incidents = [];
       state.mapRouteStatus = "idle";
       state.mapRouteError = "";
       lowBatteryNotifiedTripId = undefined;
@@ -326,6 +330,12 @@ async function handleAction(button) {
     try {
       state.locationRecommendation = await recommendNearbyHub(state.hubFilter === "all" ? "vehicle" : state.hubFilter);
       state.userLocation = state.locationRecommendation?.origin || null;
+      if (state.locationRecommendation?.networkRoute && state.locationRecommendation?.nearestHub?.id) {
+        state.roadRoute = state.locationRecommendation.networkRoute;
+        state.routeDestinationHubId = state.locationRecommendation.nearestHub.id;
+        state.mapRouteStatus = "success";
+        state.mapRouteError = "";
+      }
       state.locationStatus = "success";
       state.locationShared = true;
     } catch (error) {
@@ -501,6 +511,11 @@ app.addEventListener("submit", async (event) => {
     state.locationShared = false;
     state.locationError = "";
     state.deviceEnrollment = null;
+    if (state.user.role !== "operator") {
+      state.vehicles = [];
+      state.dispatches = [];
+      state.incidents = [];
+    }
     render();
     await refreshHubs();
     if (state.user.role === "student") await refreshStudentData();

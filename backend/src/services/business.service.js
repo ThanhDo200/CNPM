@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 import { pool } from "../db/pool.js";
-import { haversineKm, nearestHubs, shortestRoadPath } from "./routing.service.js";
+import { haversineKm, nearestHubs, roadDistanceOrFallback, shortestRoadPath } from "./routing.service.js";
 import { publishMqtt } from "../iot/mqtt.transport.js";
 import {
   activateTripCharging,
@@ -298,29 +298,51 @@ async function reservationHoldMinutes(client, userId, hub) {
   return estimateHoldMinutes(distanceKm);
 }
 
-export async function findChargingRecommendation(location) {
+export async function findChargingRecommendation(location, { preferredHubId = null } = {}) {
   if (location.latitude === null || location.longitude === null) {
     return { hub: null, route: null, reason: "vehicle-location-unavailable" };
   }
-  const result = await pool.query(
-    `SELECT id, name, area, latitude, longitude, free_chargers
-     FROM hubs WHERE free_chargers > 0`,
-  );
-  const nearest = nearestHubs(location, result.rows, "charging")[0];
+  const result = preferredHubId
+    ? await pool.query(
+      `SELECT id, name, area, latitude, longitude, free_chargers
+       FROM hubs WHERE id = $1 OR free_chargers > 0`,
+      [preferredHubId],
+    )
+    : await pool.query(
+      `SELECT id, name, area, latitude, longitude, free_chargers
+       FROM hubs WHERE free_chargers > 0`,
+    );
+  let nearest = null;
+  if (preferredHubId) {
+    const explicit = result.rows.find((h) => h.id === preferredHubId);
+    if (explicit) {
+      const roadInfo = roadDistanceOrFallback(location, explicit);
+      nearest = {
+        ...explicit,
+        distanceKm: roadInfo.distanceKm,
+        distanceSource: roadInfo.distanceSource,
+        roadRoute: roadInfo.route,
+      };
+    }
+  }
+  if (!nearest) {
+    nearest = nearestHubs(location, result.rows, "charging")[0];
+  }
   if (!nearest) return { hub: null, route: null, reason: "no-available-chargers" };
 
   const destination = {
     latitude: Number(nearest.latitude),
     longitude: Number(nearest.longitude),
   };
-  const route = shortestRoadPath(location, destination);
+  const route = nearest.roadRoute ?? shortestRoadPath(location, destination);
   return {
     hub: {
       id: nearest.id,
       name: nearest.name,
       area: nearest.area,
       freeChargers: nearest.free_chargers,
-      straightLineDistanceKm: nearest.distanceKm,
+      distanceKm: route?.distanceKm ?? nearest.distanceKm,
+      distanceSource: route ? "Dijkstra" : (nearest.distanceSource || "Haversine"),
     },
     route: route ? {
       ...route,
@@ -565,11 +587,16 @@ export async function getStudentState(userId) {
     }
   }
 
-  const chargingRecommendation = currentTrip && currentTrip.battery < 20
-    ? await findChargingRecommendation({
-      latitude: currentTrip.latitude === null ? null : Number(currentTrip.latitude),
-      longitude: currentTrip.longitude === null ? null : Number(currentTrip.longitude),
-    })
+  const chargingRecommendation = currentTrip && (currentTrip.battery < 20 || currentTrip.charging_requested)
+    ? await findChargingRecommendation(
+      {
+        latitude: currentTrip.latitude === null ? null : Number(currentTrip.latitude),
+        longitude: currentTrip.longitude === null ? null : Number(currentTrip.longitude),
+      },
+      {
+        preferredHubId: currentTrip.charging_requested ? currentTrip.destination_hub_id : null,
+      },
+    )
     : null;
   const queuePosition = currentReservation?.status === "queued"
     ? Number((await pool.query(
@@ -972,7 +999,19 @@ export async function startTrip(userId, reservationId, destinationHubId) {
       : null;
     const expectedMinutes = estimateHoldMinutes(route?.distanceKm ?? null);
 
-    await client.query("UPDATE vehicles SET status = 'in_use', updated_at = now() WHERE id = $1", [vehicle.rows[0].id]);
+    if (startHub.rowCount) {
+      await client.query(
+        `UPDATE vehicles
+         SET status = 'in_use',
+             latitude = $2,
+             longitude = $3,
+             updated_at = now()
+         WHERE id = $1`,
+        [vehicle.rows[0].id, startHub.rows[0].latitude, startHub.rows[0].longitude],
+      );
+    } else {
+      await client.query("UPDATE vehicles SET status = 'in_use', updated_at = now() WHERE id = $1", [vehicle.rows[0].id]);
+    }
     await client.query(
       "UPDATE reservations SET status = 'started', destination_hub_id = $2 WHERE id = $1",
       [reservationId, destRow.id],
@@ -1305,22 +1344,36 @@ async function selectBestHubForEmergencyOrCharge(client, location, { preferCharg
     ? { latitude: Number(location.latitude), longitude: Number(location.longitude) }
     : null;
 
-  const withDistance = allHubs.rows.map((hub) => ({
-    ...hub,
-    distanceKm: origin
-      ? haversineKm(origin, { latitude: Number(hub.latitude), longitude: Number(hub.longitude) })
-      : 999,
-  }));
+  const withDistance = allHubs.rows.map((hub) => {
+    const roadInfo = origin
+      ? roadDistanceOrFallback(origin, { latitude: Number(hub.latitude), longitude: Number(hub.longitude) })
+      : { distanceKm: 999, route: null };
+    return {
+      ...hub,
+      hasRoadRoute: Boolean(roadInfo.route),
+      distanceKm: roadInfo.distanceKm,
+    };
+  });
 
   if (preferChargers) {
     const withChargers = withDistance.filter((h) => h.free_chargers > 0);
     const poolHubs = withChargers.length ? withChargers : withDistance;
-    return poolHubs.sort((a, b) => a.distanceKm - b.distanceKm || b.free_chargers - a.free_chargers || a.id.localeCompare(b.id))[0];
+    return poolHubs.sort((a, b) => (
+      Number(b.hasRoadRoute) - Number(a.hasRoadRoute)
+      || a.distanceKm - b.distanceKm
+      || b.free_chargers - a.free_chargers
+      || a.id.localeCompare(b.id)
+    ))[0];
   }
 
   const withSlots = withDistance.filter((h) => h.free_parking > 0 || h.free_chargers > 0);
   const poolHubs = withSlots.length ? withSlots : withDistance;
-  return poolHubs.sort((a, b) => a.distanceKm - b.distanceKm || b.free_parking - a.free_parking || a.id.localeCompare(b.id))[0];
+  return poolHubs.sort((a, b) => (
+    Number(b.hasRoadRoute) - Number(a.hasRoadRoute)
+    || a.distanceKm - b.distanceKm
+    || b.free_parking - a.free_parking
+    || a.id.localeCompare(b.id)
+  ))[0];
 }
 
 export async function divertTripForCharging(tripId, {
@@ -1422,7 +1475,8 @@ export async function divertTripForCharging(tripId, {
 
     await client.query(
       `UPDATE trips
-       SET destination_hub_id = $2,
+       SET assigned_bay = CASE WHEN destination_hub_id = $2 THEN assigned_bay ELSE NULL END,
+           destination_hub_id = $2,
            destination_parking_held = $3,
            charging_requested = true,
            expected_duration_minutes = $4
@@ -1818,7 +1872,11 @@ export async function createIncident(userId, input = "") {
             );
           }
           await client.query(
-            "UPDATE trips SET destination_hub_id = $2, destination_parking_held = $3 WHERE id = $1",
+            `UPDATE trips
+             SET assigned_bay = CASE WHEN destination_hub_id = $2 THEN assigned_bay ELSE NULL END,
+                 destination_hub_id = $2,
+                 destination_parking_held = $3
+             WHERE id = $1`,
             [activeTrip.id, nearestHub.id, emergencySlotKind === "parking"],
           );
         }
@@ -2024,6 +2082,21 @@ export async function createIncident(userId, input = "") {
             location = `${d.source_name} → Khẩn cấp về ${emergencyHubName || "Ngoài trạm"} · ${vehicleId}`;
             finalDescription = `Xe điều phối ${vehicleId} báo lỗi kỹ thuật: Đã hoàn trả chỗ đỗ tại ${d.dest_name}${emergencyHubName ? ` và khóa chỗ khẩn cấp, chuyển hướng về ${emergencyHubName}` : ""}.${description ? ` Ghi chú: ${description}` : ""}`;
           }
+        } else {
+          // Trường hợp xe bị kẹt in_transit không còn lệnh approved nào
+          await client.query(
+            `UPDATE vehicles
+             SET status = 'maintenance',
+                 hub_id = CASE WHEN $2 = 'midroute' OR $3 THEN NULL ELSE hub_id END,
+                 battery = CASE WHEN $3 THEN 0 ELSE battery END,
+                 updated_at = now()
+             WHERE id = $1`,
+            [vehicleId, breakdownType, isOutOfBattery],
+          );
+          emergencyHubId = breakdownType === "midroute" ? null : (veh.hub_id || null);
+          title = `Báo hỏng phương tiện ${vehicleId}`;
+          location = `${veh.hub_name || "Ngoài trạm"} · ${vehicleId}`;
+          finalDescription = description || `Phương tiện ${vehicleId} được chuyển sang bảo trì kỹ thuật.`;
         }
       } else {
         // Xe đang đỗ tại Hub (hoặc đã được giữ chỗ reserved)
@@ -2273,7 +2346,8 @@ export async function autoProposeDispatches(options = {}) {
     }
 
     const existingProposedRes = await client.query(
-      `SELECT id, source_hub_id, destination_hub_id, quantity
+      `SELECT id, source_hub_id, destination_hub_id, quantity,
+              (created_at < now() - interval '30 minutes') AS is_stale
        FROM dispatch_orders WHERE status = 'proposed'
        ORDER BY created_at DESC LIMIT 1 FOR UPDATE`,
     );
@@ -2411,10 +2485,15 @@ export async function autoProposeDispatches(options = {}) {
         await client.query("COMMIT");
         return existing.id;
       }
-      if ((existingInvalid || (rebalanceAfterChange && existingCausesImbalance)) && !bestPlan) {
+      const bothHubsAlreadyBalanced = Boolean(
+        exSource && exDest
+        && exSource.utilization >= 20 && exSource.utilization <= 80
+        && exDest.utilization >= 20 && exDest.utilization <= 80,
+      );
+      if ((existingInvalid || Boolean(existing.is_stale) || (rebalanceAfterChange && (existingCausesImbalance || bothHubsAlreadyBalanced))) && !bestPlan) {
         await client.query(
           `UPDATE dispatch_orders
-           SET status = 'cancelled', rejection_reason = 'Tự động hủy do trạng thái phương tiện/chỗ đỗ trên mạng lưới đã thay đổi'
+           SET status = 'cancelled', rejection_reason = 'Tự động hủy do mạng lưới các Hub đã cân bằng ổn định'
            WHERE id = $1 AND status = 'proposed'`,
           [existing.id],
         );
@@ -2700,6 +2779,14 @@ export async function completeDispatch(dispatchId) {
       [dispatchId],
     );
     await client.query("COMMIT");
+    publishMqtt(`hubly/dispatch/cancel/${dispatchId}`, {
+      dispatchId,
+      arrivedDestination: {
+        hubId: details.destination_hub_id,
+        latitude: Number(details.latitude),
+        longitude: Number(details.longitude),
+      },
+    }).catch(() => {});
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

@@ -141,7 +141,32 @@ export function shortestRoadPath(origin, destination, graph = roadNetwork) {
   };
 }
 
-export function nearestHubs(location, hubs, resource) {
+export function roadDistanceOrFallback(origin, destination, graph = roadNetwork) {
+  if (!origin || !destination
+    || origin.latitude === null || origin.latitude === undefined || !Number.isFinite(Number(origin.latitude))
+    || origin.longitude === null || origin.longitude === undefined || !Number.isFinite(Number(origin.longitude))
+    || destination.latitude === null || destination.latitude === undefined || !Number.isFinite(Number(destination.latitude))
+    || destination.longitude === null || destination.longitude === undefined || !Number.isFinite(Number(destination.longitude))) {
+    return { distanceKm: Infinity, distanceSource: "unavailable", route: null };
+  }
+  const cleanOrigin = { latitude: Number(origin.latitude), longitude: Number(origin.longitude) };
+  const cleanDest = { latitude: Number(destination.latitude), longitude: Number(destination.longitude) };
+  const route = shortestRoadPath(cleanOrigin, cleanDest, graph);
+  if (route && Number.isFinite(route.distanceKm)) {
+    return {
+      distanceKm: route.distanceKm,
+      distanceSource: "Dijkstra",
+      route,
+    };
+  }
+  return {
+    distanceKm: haversineKm(cleanOrigin, cleanDest),
+    distanceSource: "Haversine",
+    route: null,
+  };
+}
+
+export function nearestHubs(location, hubs, resource, graph = roadNetwork) {
   if (!location
     || location.latitude === null || location.latitude === undefined || !Number.isFinite(Number(location.latitude))
     || location.longitude === null || location.longitude === undefined || !Number.isFinite(Number(location.longitude))) {
@@ -158,11 +183,20 @@ export function nearestHubs(location, hubs, resource) {
     .filter((hub) => hub[inventoryColumn] > 0
       && hub.latitude !== null && hub.latitude !== undefined && Number.isFinite(Number(hub.latitude))
       && hub.longitude !== null && hub.longitude !== undefined && Number.isFinite(Number(hub.longitude)))
-    .map((hub) => ({
-      ...hub,
-      distanceKm: haversineKm(location, hub),
-    }))
-    .sort((left, right) => left.distanceKm - right.distanceKm);
+    .map((hub) => {
+      const roadInfo = roadDistanceOrFallback(location, hub, graph);
+      return {
+        ...hub,
+        distanceKm: roadInfo.distanceKm,
+        distanceSource: roadInfo.distanceSource,
+        roadRoute: roadInfo.route,
+      };
+    })
+    .sort((left, right) => (
+      Number(Boolean(right.roadRoute)) - Number(Boolean(left.roadRoute))
+      || left.distanceKm - right.distanceKm
+      || String(left.id ?? "").localeCompare(String(right.id ?? ""))
+    ));
 }
 
 export const shortestHubPath = shortestRoadPath;

@@ -1,4 +1,4 @@
-const CACHE_NAME = "hubly-static-v25";
+const CACHE_NAME = "hubly-static-v29";
 const APP_SHELL = [
   "/",
   "/index.html",
@@ -17,11 +17,6 @@ const APP_SHELL = [
   "/shared/ui/format.js",
   "/shared/ui/hub-card.js",
   "/shared/ui/road-map.js",
-  "/shared/vendor/leaflet/leaflet.js",
-  "/shared/vendor/leaflet/leaflet.css",
-  "/shared/vendor/leaflet/marker-icon.png",
-  "/shared/vendor/leaflet/marker-icon-2x.png",
-  "/shared/vendor/leaflet/marker-shadow.png",
   "/shared/styles/base.css",
   "/shared/styles/responsive.css",
   "/mobile-app/src/screens/home.screen.js",

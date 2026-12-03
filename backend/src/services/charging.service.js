@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { pool } from "../db/pool.js";
 import { clearRetainedMqttMessage, publishMqtt } from "../iot/mqtt.transport.js";
-import { haversineKm, nearestHubs } from "./routing.service.js";
+import { haversineKm, nearestHubs, roadDistanceOrFallback } from "./routing.service.js";
 
 const DEVICE_ID_PREFIX = "HV-";
 const CHARGING_COMMAND_TOPIC = (sessionId) => `hubly/charging/command/start/${sessionId}`;
@@ -52,12 +52,22 @@ export function selectChargingHub(location, hubs) {
     (h) => h.latitude !== null && h.latitude !== undefined && Number.isFinite(Number(h.latitude))
       && h.longitude !== null && h.longitude !== undefined && Number.isFinite(Number(h.longitude)),
   );
-  const nearestAvailable = nearestHubs(location, validHubs, "charging")
-    .sort((left, right) => left.distanceKm - right.distanceKm || left.id.localeCompare(right.id))[0];
+  const nearestAvailable = nearestHubs(location, validHubs, "charging")[0];
   if (nearestAvailable) return nearestAvailable;
   return validHubs
-    .map((hub) => ({ ...hub, distanceKm: haversineKm(location, hub) }))
-    .sort((left, right) => left.distanceKm - right.distanceKm || left.id.localeCompare(right.id))[0] ?? null;
+    .map((hub) => {
+      const roadInfo = roadDistanceOrFallback(location, hub);
+      return {
+        ...hub,
+        hasRoadRoute: Boolean(roadInfo.route),
+        distanceKm: roadInfo.distanceKm,
+      };
+    })
+    .sort((left, right) => (
+      Number(right.hasRoadRoute) - Number(left.hasRoadRoute)
+      || left.distanceKm - right.distanceKm
+      || left.id.localeCompare(right.id)
+    ))[0] ?? null;
 }
 
 export async function registerOwnedVehicle(userId, { name }) {

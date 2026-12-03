@@ -9,7 +9,7 @@ function loadState() {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (!saved) return structuredClone(INITIAL_STATE);
     const parsed = JSON.parse(saved);
-    const restored = { ...structuredClone(INITIAL_STATE), ...parsed };
+    const restored = { ...structuredClone(INITIAL_STATE), ...parsed, vehicles: [] };
     if (restored.reservation && !Number.isFinite(restored.reservation.expiresAt)) {
       restored.reservation.expiresAt = Date.now() + 5 * 60 * 1000;
     }
@@ -34,6 +34,7 @@ export function saveState() {
       "pendingPersonalReserve",
       "dispatches", "dispatchStatus",
       "dispatchDraft",
+      "vehicles",
       "walletSubmitting",
     ]) {
       delete savedState[key];

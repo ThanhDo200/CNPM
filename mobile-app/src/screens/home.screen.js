@@ -37,7 +37,7 @@ export function renderStudentHome(state) {
       <div><p class="eyebrow">ĐỊNH VỊ &amp; GỢI Ý TRẠM</p><h2>Tìm Hub gần bạn</h2><p>Chỉ lấy vị trí khi bạn bấm nút. Hệ thống sẽ gợi ý Hub gần nhất còn phương tiện, chỗ đỗ hoặc trụ sạc trống.</p></div>
       <button class="button button-primary btn btn-success" data-action="locate" ${state.locationStatus === "loading" ? "disabled" : ""}>${state.locationStatus === "loading" ? "Đang tìm..." : "Dùng vị trí của tôi"}</button>
       ${state.locationStatus === "error" ? `<p class="location-message location-error mb-0" role="status">${escapeHtml(state.locationError || "Không lấy được vị trí.")}</p>` : ""}
-      ${recommendation ? `<div class="location-result mb-0" role="status"><b>Gợi ý: ${escapeHtml(recommendation.nearestHub.name)}</b><span>Cách khoảng ${recommendation.nearestHub.distanceKm.toFixed(2)} km từ vị trí của bạn.</span><small>${escapeHtml(recommendation.note)}</small></div>` : ""}
+      ${recommendation ? `<div class="location-result mb-0" role="status"><b>Gợi ý: ${escapeHtml(recommendation.nearestHub.name)}</b><span>${recommendation.nearestHub.distanceSource === "Dijkstra" ? `Quãng đường đường bộ ngắn nhất: ${recommendation.nearestHub.distanceKm.toFixed(2)} km.` : `Cách khoảng ${recommendation.nearestHub.distanceKm.toFixed(2)} km từ vị trí của bạn.`}</span><small>${escapeHtml(recommendation.note)}</small>${recommendation.networkRoute ? '<div class="mt-2"><button class="button button-outline btn btn-sm btn-outline-success" data-action="go" data-page="hubs">Xem lộ trình trên bản đồ</button></div>' : ""}</div>` : ""}
       ${state.locationShared ? '<button class="text-button location-clear" data-action="clear-location">Xóa vị trí đã chia sẻ</button>' : ""}
     </section>
     ${state.trip && state.trip.battery < 20 ? renderLowBatteryAlert(state.trip) : ""}
@@ -53,8 +53,10 @@ function renderLowBatteryAlert(trip) {
   const hub = recommendation?.hub;
   const route = recommendation?.route;
   let message = "Đang tìm Hub có trụ sạc còn trống.";
-  if (hub && route) {
-    message = `Hub gần nhất: ${escapeHtml(hub.name)} · tuyến ${route.distanceKm.toFixed(2)} km · còn ${hub.freeChargers} trụ.`;
+  if (trip.chargeRequested) {
+    message = `Đã giữ lịch sạc ưu tiên và chuyển hướng đích đến về ${escapeHtml(trip.to)}${route ? ` · tuyến ${route.distanceKm.toFixed(2)} km` : ""}.`;
+  } else if (hub && route) {
+    message = `Hub gần nhất theo đường bộ: ${escapeHtml(hub.name)} · tuyến ${route.distanceKm.toFixed(2)} km · còn ${hub.freeChargers} trụ.`;
   } else if (hub) {
     message = `Hub gần nhất còn trụ: ${escapeHtml(hub.name)}, nhưng chưa tính được tuyến đường.`;
   } else if (recommendation?.reason === "no-available-chargers") {

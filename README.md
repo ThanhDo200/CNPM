@@ -67,7 +67,7 @@ Khi người dùng bấm **Dùng vị trí của tôi** hoặc **Dẫn đường
 
 Màn hình **Các Hub** và dashboard **Vận hành** hiển thị bản đồ Leaflet với tile OpenStreetMap. Khi yêu cầu dẫn đường, backend chạy Dijkstra trên đồ thị đường xe đạp OpenStreetMap được đóng gói tại `backend/src/data/campus-road-graph.json`; đường đi được vẽ lên bản đồ. Đồ thị là snapshot cho vùng ĐHQG-HCM trong bbox `10.870,106.790`–`10.890,106.812`; khoảng cách cạnh lấy từ tọa độ OSM. Bảng seed `hub_connections` là dữ liệu cũ, không còn được dùng để tính tuyến. Dữ liệu có thể cũ và không phản ánh giao thông, công trình, hay hạn chế mới ngoài thực tế. Bản đồ nền cần Internet; tile được tải từ máy chủ OpenStreetMap và có thể chịu chính sách sử dụng/giới hạn của họ. Tọa độ GPS gửi tới backend để tính tuyến; chỉ vùng bản đồ đang xem (không gửi tọa độ GPS) được yêu cầu khi tải tile. Ghi công: © OpenStreetMap contributors, giấy phép ODbL-1.0.
 
-Gợi ý Hub gần nhất vẫn dùng Haversine để xếp theo khoảng cách đường chim bay; chức năng **Dẫn đường** mới dùng Dijkstra trên mạng đường OSM. Có thể tái tạo đồ thị từ OSM XML bằng `database/tools/build_osm_road_graph.py`.
+Cả chức năng **Gợi ý Hub gần nhất** lẫn **Dẫn đường** đều sử dụng thuật toán **Dijkstra** trên mạng lưới đường thực tế OpenStreetMap để xếp hạng theo quãng đường di chuyển ngắn nhất (chỉ fallback sang Haversine khi tọa độ người dùng nằm ngoài phạm vi bản đồ nội khu ĐHQG-HCM). Có thể tái tạo đồ thị từ OSM XML bằng `database/tools/build_osm_road_graph.py`.
 
 ## IoT simulator
 

@@ -124,31 +124,56 @@ export async function recommendRoute(req, res, next) {
   try {
     const hubsResult = await pool.query(HUB_INVENTORY_QUERY);
     const location = { latitude, longitude };
-    const recommendations = nearestHubs(location, hubsResult.rows, resource);
-    if (!recommendations.length) return res.status(404).json({ error: "Không có Hub phù hợp đang hoạt động." });
+    const rawRecommendations = nearestHubs(location, hubsResult.rows, resource);
+    if (!rawRecommendations.length) return res.status(404).json({ error: "Không có Hub phù hợp đang hoạt động." });
+
+    const stripRoute = ({ roadRoute: _roadRoute, ...hubFields }) => hubFields;
+    const topHub = rawRecommendations[0];
 
     let networkRoute = null;
     if (destinationHubId) {
       const destination = hubsResult.rows.find((hub) => hub.id === destinationHubId);
       if (!destination) return res.status(404).json({ error: "Không tìm thấy Hub đích." });
-      networkRoute = shortestRoadPath(location, {
+      const rawRoute = shortestRoadPath(location, {
         latitude: Number(destination.latitude),
         longitude: Number(destination.longitude),
       });
-      if (!networkRoute) {
+      if (!rawRoute) {
         return res.status(422).json({ error: "Không tìm được đường trong vùng dữ liệu OpenStreetMap hiện có." });
       }
+      networkRoute = {
+        ...rawRoute,
+        origin: { ...location, name: "Vị trí của bạn" },
+        destination: {
+          id: destination.id,
+          name: destination.name,
+          latitude: Number(destination.latitude),
+          longitude: Number(destination.longitude),
+        },
+      };
+    } else if (topHub.roadRoute) {
+      networkRoute = {
+        ...topHub.roadRoute,
+        origin: { ...location, name: "Vị trí của bạn" },
+        destination: {
+          id: topHub.id,
+          name: topHub.name,
+          latitude: Number(topHub.latitude),
+          longitude: Number(topHub.longitude),
+        },
+      };
     }
 
+    const usedDijkstra = topHub.distanceSource === "Dijkstra" || Boolean(networkRoute);
     res.json({
-      algorithm: destinationHubId ? "Haversine + Dijkstra (OpenStreetMap)" : "Haversine",
+      algorithm: usedDijkstra ? "Dijkstra (OpenStreetMap)" : "Haversine (fallback ngoài bản đồ nội khu)",
       origin: location,
-      nearestHub: recommendations[0],
-      alternatives: recommendations.slice(1, 3),
+      nearestHub: stripRoute(topHub),
+      alternatives: rawRecommendations.slice(1, 3).map(stripRoute),
       networkRoute,
-      note: destinationHubId
-        ? "Lộ trình di chuyển ngắn nhất trên mạng lưới đường nội khu ĐHQG-HCM."
-        : "Chọn một Hub đích trên bản đồ để xem lộ trình di chuyển chi tiết.",
+      note: topHub.distanceSource === "Dijkstra"
+        ? "Gợi ý theo quãng đường di chuyển thực tế ngắn nhất trên mạng lưới đường ĐHQG-HCM (Dijkstra)."
+        : "Vị trí hiện nằm ngoài vùng bản đồ đường nội khu ĐHQG-HCM; tạm ước tính khoảng cách tới Hub gần nhất.",
     });
   } catch (error) {
     next(error);
